@@ -6,12 +6,13 @@ local playerGui = player:WaitForChild("PlayerGui")
 
 local CONFIG = {
 	WarpDelay = 0.5,
-	ClickDelay = 0.16,
-	MaxWaitPerStage = 40,
+	ClickDelay = 0.14,
+	MaxWaitPerStage = 45,
 }
 
 local isRunning = false
 local farmThread = nil
+local loggedGridDebug = false
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
@@ -20,6 +21,19 @@ end
 local function getRootPart()
 	local char = player.Character or player.CharacterAdded:Wait()
 	return char:WaitForChild("HumanoidRootPart")
+end
+
+local function getSpotCFrame(spot)
+	if spot:IsA("BasePart") then
+		return spot.CFrame
+	elseif spot:IsA("Model") then
+		local ok, cf = pcall(function() return spot:GetPivot() end)
+		if ok and cf then return cf end
+	end
+	local part = spot:FindFirstChildWhichIsA("BasePart", true)
+	if part then return part.CFrame end
+	local ok, cf = pcall(function() return spot:GetPivot() end)
+	return ok and cf or nil
 end
 
 local function clickGui(guiObj)
@@ -34,12 +48,13 @@ local function clickGui(guiObj)
 	pcall(function()
 		if typeof(firesignal) == "function" and (guiObj:IsA("TextButton") or guiObj:IsA("ImageButton")) then
 			firesignal(guiObj.MouseButton1Click)
+			firesignal(guiObj.Activated)
 		end
 	end)
 
 	pcall(function()
 		VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
-		task.wait(0.04)
+		task.wait(0.03)
 		VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
 	end)
 	return true
@@ -57,7 +72,7 @@ local function clickTextButton(keywords)
 					end
 					for _, kw in ipairs(keywords) do
 						if txt:find(kw, 1, true) then
-							log("กดปุ่ม: " .. txt .. " (" .. desc:GetFullName() .. ")")
+							log("กดปุ่ม: " .. txt)
 							clickGui(desc)
 							task.wait(0.25)
 							return true
@@ -86,32 +101,70 @@ end
 
 local function getDigTiles()
 	local digGui = playerGui:FindFirstChild("DigHuntGui")
-	local root = digGui and digGui:FindFirstChild("Root")
-	if not root or not root.Visible then return {} end
+	if not digGui then return {} end
+
+	local candidates = {}
+	local sizeBuckets = {}
+
+	for _, obj in ipairs(digGui:GetDescendants()) do
+		if obj:IsA("GuiObject") and obj.Visible then
+			local sz = obj.AbsoluteSize
+			if sz.X >= 20 and sz.Y >= 20 and sz.X <= 260 and sz.Y <= 260 then
+				local key = string.format("%dx%d", math.floor(sz.X + 0.5), math.floor(sz.Y + 0.5))
+				sizeBuckets[key] = (sizeBuckets[key] or 0) + 1
+				table.insert(candidates, obj)
+			end
+		end
+	end
+
+	-- หากพบกลุ่มออบเจกต์ที่มีจำนวนใกล้เคียงตาราง 35 ช่อง (เช่น 25-40 ช่อง) ให้เลือกกลุ่มนั้น
+	local bestKey, bestCount = nil, 0
+	for k, cnt in pairs(sizeBuckets) do
+		if cnt >= 20 and cnt <= 45 and cnt > bestCount then
+			bestKey = k
+			bestCount = cnt
+		end
+	end
 
 	local tiles = {}
-	for _, obj in ipairs(root:GetDescendants()) do
-		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Visible and obj.Active then
-			local sz = obj.AbsoluteSize
-			if sz.X >= 25 and sz.X <= 200 and sz.Y >= 25 and sz.Y <= 200 then
+	if bestKey then
+		for _, obj in ipairs(candidates) do
+			local key = string.format("%dx%d", math.floor(obj.AbsoluteSize.X + 0.5), math.floor(obj.AbsoluteSize.Y + 0.5))
+			if key == bestKey then
+				table.insert(tiles, obj)
+			end
+		end
+	else
+		-- สำรอง: กรองเฉพาะปุ่ม
+		for _, obj in ipairs(candidates) do
+			if obj:IsA("GuiButton") then
 				table.insert(tiles, obj)
 			end
 		end
 	end
 
+	if not loggedGridDebug and #tiles == 0 then
+		loggedGridDebug = true
+		local summary = {}
+		for k, cnt in pairs(sizeBuckets) do
+			table.insert(summary, k .. "=" .. cnt)
+		end
+		log("ดีบักขนาด GuiObject ใน DigHuntGui: " .. table.concat(summary, ", "))
+	end
+
 	table.sort(tiles, function(a, b)
-		if math.abs(a.AbsolutePosition.Y - b.AbsolutePosition.Y) > 10 then
+		if math.abs(a.AbsolutePosition.Y - b.AbsolutePosition.Y) > 12 then
 			return a.AbsolutePosition.Y < b.AbsolutePosition.Y
 		end
 		return a.AbsolutePosition.X < b.AbsolutePosition.X
 	end)
+
 	return tiles
 end
 
 local function solveDigHunt()
 	local digGui = playerGui:FindFirstChild("DigHuntGui")
-	local root = digGui and digGui:FindFirstChild("Root")
-	if not root or not root.Visible then return end
+	if not digGui then return end
 
 	log("เข้าด่าน 2 (DigHuntGui)")
 	local t0 = os.clock()
@@ -121,21 +174,22 @@ local function solveDigHunt()
 			return true
 		end
 
-		if root.Visible then
-			clickTextButton({ "เริ่มลุย" })
-			local tiles = getDigTiles()
-			log("เจอปุ่มช่องขุด: " .. tostring(#tiles))
+		clickTextButton({ "เริ่มลุย" })
+		local tiles = getDigTiles()
+		if #tiles > 0 then
+			log("เจอช่องขุด: " .. tostring(#tiles))
 			for _, tile in ipairs(tiles) do
 				if not isRunning or clickTextButton({ "ตกลง", "เข้าใจแล้ว" }) then
 					return true
 				end
-				if tile.Parent and tile.Visible and tile.Active then
+				if tile.Parent and tile.Visible then
 					clickGui(tile)
 					task.wait(CONFIG.ClickDelay)
 				end
 			end
+		else
+			task.wait(0.25)
 		end
-		task.wait(0.2)
 	end
 	return false
 end
@@ -143,14 +197,14 @@ end
 local function visitSpot(spot, idx)
 	if not isRunning then return end
 	local hrp = getRootPart()
-	local part = spot:IsA("BasePart") and spot or spot:FindFirstChildWhichIsA("BasePart", true)
-	if not part then
-		log("จุดที่ " .. idx .. " ไม่มี BasePart")
+	local cf = getSpotCFrame(spot)
+	if not cf then
+		log("จุดที่ " .. idx .. " หาตำแหน่งไม่ได้")
 		return
 	end
 
 	log("วาร์ปไปจุดที่ " .. idx .. ": " .. spot.Name)
-	hrp.CFrame = part.CFrame * CFrame.new(0, 2.5, -2.5)
+	hrp.CFrame = cf * CFrame.new(0, 2.5, -2.5)
 	task.wait(CONFIG.WarpDelay)
 	if not isRunning then return end
 
@@ -162,8 +216,6 @@ local function visitSpot(spot, idx)
 				fireproximityprompt(prompt)
 			end
 		end)
-	else
-		log("จุดที่ " .. idx .. " ไม่มี ProximityPrompt")
 	end
 
 	task.wait(0.8)
@@ -197,7 +249,6 @@ local function mainLoop()
 	log("หยุดลูปทำงาน")
 end
 
--- สร้างปุ่มเปิด/ปิดใน PlayerGui
 local old = playerGui:FindFirstChild("GrubBotGui")
 if old then old:Destroy() end
 
