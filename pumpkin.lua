@@ -4,7 +4,8 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
-local SPAWN_CFRAME = CFrame.new(-519.288574, 4.99802494, 155.247192)
+local SPAWN_POS = Vector3.new(-519.288574, 4.99802494, 155.247192)
+local SPAWN_CFRAME = CFrame.lookAt(SPAWN_POS, SPAWN_POS + Vector3.new(0, 0, -1))
 
 local CONFIG = {
 	LoopDelay = 0.02,
@@ -12,17 +13,18 @@ local CONFIG = {
 	ZonePadding = 7,
 	CellClickDelay = 1.15,
 	MaxClicksPerBoard = 7,
-	KeyHold = 0.035,
-	WarpCooldown = 1.2,
+	KeyHold = 0.04,
+	WarpRetryDelay = 0.8,
 	PressEDelay = 0.45,
+	ArriveDistance = 8,
 }
 
 local isRunning = false
 local farmThread = nil
 local lastHitTime = 0
-local lastWarpTime = 0
+local lastWarpAttempt = 0
+local lastEPressAttempt = 0
 local wasInMinigame = false
-local needsReturnWarp = false
 
 local triedInBoard = {}
 local cellTag = {}
@@ -34,27 +36,41 @@ local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
 end
 
-local function getHRP()
-	local char = player.Character or player.CharacterAdded:Wait()
-	return char:FindFirstChild("HumanoidRootPart")
+local function getCharAndHRP()
+	local char = player.Character
+	if not char or not char.Parent then return nil, nil end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	return char, hrp
 end
 
-local function teleportToSpawn(reason)
-	local hrp = getHRP()
+local function isNearSpawn(hrp)
 	if not hrp then return false end
-	if (os.clock() - lastWarpTime) < CONFIG.WarpCooldown then return false end
+	return (hrp.Position - SPAWN_POS).Magnitude <= CONFIG.ArriveDistance
+end
 
-	lastWarpTime = os.clock()
+local function forceTeleportToSpawn(reason)
+	local char, hrp = getCharAndHRP()
+	if not char or not hrp then return false end
+	if (os.clock() - lastWarpAttempt) < CONFIG.WarpRetryDelay then return false end
+
+	lastWarpAttempt = os.clock()
 	log("วาร์ปไปจุดเกิด (" .. tostring(reason) .. ")")
+
 	pcall(function()
-		if player.Character then
-			player.Character:PivotTo(SPAWN_CFRAME)
-		else
-			hrp.CFrame = SPAWN_CFRAME
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if hum and hum.Sit then
+			hum.Sit = false
+			task.wait(0.05)
+		end
+		if hrp.Anchored then
+			hrp.Anchored = false
 		end
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
+		char:PivotTo(SPAWN_CFRAME)
+		hrp.CFrame = SPAWN_CFRAME
 	end)
+
 	return true
 end
 
@@ -394,7 +410,7 @@ local function stepDigHunt()
 				return true
 			elseif txt:find("ตกลง", 1, true) or txt:find("เข้าใจแล้ว", 1, true) then
 				triggerClick(d, txt)
-				needsReturnWarp = true
+				wasInMinigame = true
 				task.wait(0.5)
 				return true
 			end
@@ -424,7 +440,7 @@ local function stepDigHunt()
 			task.wait(CONFIG.CellClickDelay)
 			return true
 		else
-			needsReturnWarp = true
+			wasInMinigame = true
 			task.wait(0.4)
 			return true
 		end
@@ -448,8 +464,7 @@ local function isAnyMinigameActive()
 end
 
 local function runLoop()
-	log("เริ่มทำงาน (โหมดวาร์ป + กด E + กลับจุดเดิมหลังจบมินิเกม)")
-	needsReturnWarp = true
+	log("เริ่มทำงาน")
 	wasInMinigame = false
 
 	while isRunning do
@@ -460,15 +475,18 @@ local function runLoop()
 			stepDigHunt()
 			stepSearchMinigame()
 		else
-			-- เพิ่งจบมินิเกม หรือเพิ่งกดเปิดรอบใหม่ ให้วาร์ปกลับจุดเกิดทันทีแล้วกด E
-			if wasInMinigame or needsReturnWarp then
-				wasInMinigame = false
-				needsReturnWarp = false
-				teleportToSpawn("จบมินิเกม/เริ่มรอบใหม่")
-				task.wait(CONFIG.PressEDelay)
-				if isRunning and not isAnyMinigameActive() then
+			local _, hrp = getCharAndHRP()
+			if hrp then
+				if not isNearSpawn(hrp) then
+					forceTeleportToSpawn(wasInMinigame and "จบมินิเกม" or "ไปจุดเริ่มต้น")
+					task.wait(CONFIG.PressEDelay)
+				end
+
+				if isRunning and not isAnyMinigameActive() and (os.clock() - lastEPressAttempt) >= 1.1 then
+					lastEPressAttempt = os.clock()
 					pressKey(Enum.KeyCode.E, "E")
-					task.wait(0.6)
+					wasInMinigame = false
+					task.wait(0.4)
 				end
 			else
 				task.wait(0.3)
