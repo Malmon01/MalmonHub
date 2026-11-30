@@ -8,15 +8,15 @@ local FARM_POS = Vector3.new(-519.288574, 4.99802494, 155.247192)
 local FARM_CFRAME = CFrame.new(-519.288574, 4.99802494, 155.247192)
 
 local CONFIG = {
-	LoopDelay = 0.03,
+	LoopDelay = 0.02,
 	HitCooldown = 0.55,
 	ZonePadding = 7,
 	CellClickDelay = 1.05,
 	MaxClicksPerBoard = 7,
 	KeyHold = 0.035,
-	HoldEDuration = 0.9,
-	ClaimItemWait = 1.0,
-	WarpInterval = 1.2,
+	HoldEDuration = 1.15, -- กด E ค้างให้เต็มวงกลม Prompt เพื่อเข้ามินิเกมอัตโนมัติ
+	ClaimItemWait = 1.0,  -- หลังวาร์ปกลับ รอ 1 วินาทีให้ของเข้าตัว
+	WarpInterval = 0.9,
 	ArriveDistance = 6,
 }
 
@@ -25,7 +25,6 @@ local farmThread = nil
 local lastHitTime = 0
 local lastWarpTime = 0
 local lastHoldETime = 0
-local lastStatusLog = 0
 local didMinigameInCycle = false
 
 local triedInBoard = {}
@@ -51,31 +50,26 @@ local function warpToFarmSpot(reason)
 	if (os.clock() - lastWarpTime) < CONFIG.WarpInterval then return false end
 
 	lastWarpTime = os.clock()
-	log(string.format("วาร์ปไปพิกัด (%s) | ก่อนวาร์ป: %.1f, %.1f, %.1f", tostring(reason), hrp.Position.X, hrp.Position.Y, hrp.Position.Z))
+	log("วาร์ปไปจุดฟาร์ม (" .. tostring(reason) .. ")")
 
 	pcall(function()
 		local hum = char:FindFirstChildOfClass("Humanoid")
-		if hum and hum.Sit then
+		if hum then
 			hum.Sit = false
+			hum.PlatformStand = false
 		end
+		hrp.Anchored = false
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		hrp.CFrame = FARM_CFRAME
 		char:PivotTo(FARM_CFRAME)
+		hrp.CFrame = FARM_CFRAME
 	end)
-
-	task.wait(0.15)
-	local _, newHrp = getCharAndHRP()
-	if newHrp then
-		local dist = (newHrp.Position - FARM_POS).Magnitude
-		log(string.format("หลังวาร์ป: %.1f, %.1f, %.1f (ห่างจุดเป้า %.1f)", newHrp.Position.X, newHrp.Position.Y, newHrp.Position.Z, dist))
-	end
 
 	return true
 end
 
-local function holdKeyE(duration)
-	log(string.format("กด E ค้าง (%.2f วิ)", duration))
+local function triggerHoldE(duration)
+	log(string.format("กด E ค้างอัตโนมัติ (%.2f วิ)", duration))
 	pcall(function()
 		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
 		task.wait(duration)
@@ -401,17 +395,17 @@ local function stepDigHunt()
 			if txt:find("เริ่มขุด", 1, true) then
 				resetBoardState()
 				triggerClick(d, "เริ่มขุด")
-				task.wait(0.6)
+				task.wait(0.5)
 				return true
 			elseif txt:find("ขุดต่อ", 1, true) then
 				resetBoardState()
 				triggerClick(d, "ขุดต่อ!")
-				task.wait(0.6)
+				task.wait(0.5)
 				return true
 			elseif txt:find("ตกลง", 1, true) or txt:find("เข้าใจแล้ว", 1, true) then
 				triggerClick(d, txt)
 				didMinigameInCycle = true
-				task.wait(0.45)
+				task.wait(0.25)
 				return true
 			end
 		end
@@ -441,7 +435,7 @@ local function stepDigHunt()
 			return true
 		else
 			didMinigameInCycle = true
-			task.wait(0.35)
+			task.wait(0.25)
 			return true
 		end
 	end
@@ -464,7 +458,7 @@ local function isAnyMinigameActive()
 end
 
 local function runLoop()
-	log("เริ่มทำงานโหมดออโต้วนลูปเต็มรูปแบบ")
+	log("เริ่มทำงานโหมดออโต้ทั้งหมด (วาร์ป -> กด E ค้างเอง -> จบ 2 มินิเกม -> วาร์ปกลับรอ 1 วิ -> วนต่อ)")
 	didMinigameInCycle = false
 
 	while isRunning do
@@ -479,20 +473,17 @@ local function runLoop()
 			if hrp then
 				if didMinigameInCycle then
 					didMinigameInCycle = false
-					warpToFarmSpot("จบมินิเกม -> กลับรับของ")
+					warpToFarmSpot("จบมินิเกม -> วาร์ปกลับรับของ")
 					log("รอ " .. tostring(CONFIG.ClaimItemWait) .. " วิ ให้ของเข้าตัว...")
 					task.wait(CONFIG.ClaimItemWait)
 				elseif (hrp.Position - FARM_POS).Magnitude > CONFIG.ArriveDistance then
 					warpToFarmSpot("ไปจุดฟาร์ม")
+					task.wait(0.2)
 				end
 
-				if isRunning and not isAnyMinigameActive() and (os.clock() - lastHoldETime) >= 1.3 then
+				if isRunning and not isAnyMinigameActive() and (os.clock() - lastHoldETime) >= 1.35 then
 					lastHoldETime = os.clock()
-					holdKeyE(CONFIG.HoldEDuration)
-				elseif (os.clock() - lastStatusLog) >= 2.5 then
-					lastStatusLog = os.clock()
-					local dist = (hrp.Position - FARM_POS).Magnitude
-					log(string.format("กำลังรอเข้ามินิเกม | ตำแหน่ง: %.1f, %.1f, %.1f | ห่างจุดเป้า: %.1f", hrp.Position.X, hrp.Position.Y, hrp.Position.Z, dist))
+					triggerHoldE(CONFIG.HoldEDuration)
 				end
 			else
 				task.wait(0.3)
