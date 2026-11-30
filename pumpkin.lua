@@ -8,7 +8,8 @@ local CONFIG = {
 	LoopDelay = 0.02,
 	HitCooldown = 0.55,
 	ZonePadding = 7,
-	CellClickDelay = 1.15,
+	CellClickDelay = 1.25,
+	MaxClicksPerBoard = 7, -- จำกัดจำนวนครั้งที่จิ้มต่อ 1 กระดาน (ตรงกับแรงขุด 7/7)
 	KeyHold = 0.035,
 }
 
@@ -16,8 +17,10 @@ local isRunning = false
 local farmThread = nil
 local lastHitTime = 0
 local triedInBoard = {}
-local spreadOrder = { 1, 4, 7, 16, 19, 22, 29, 32, 35, 2, 6, 10, 13, 18, 24, 27, 30, 34 }
-local spreadPointer = 1
+local boardClickCount = 0
+-- จุดสำรวจแบบตัดโซน (กลางกระดาน -> ซ้าย/ขวา -> บน/ล่าง)
+local smartOrder = { 18, 16, 20, 10, 12, 24, 26, 4, 32 }
+local smartPointer = 1
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
@@ -138,25 +141,22 @@ local function checkAlignmentSameColumn(digGui)
 	return false, nil
 end
 
-local function pickSpreadCell(cells)
-	for offset = 0, #spreadOrder - 1 do
-		local posIdx = ((spreadPointer - 1 + offset) % #spreadOrder) + 1
-		local cellNum = spreadOrder[posIdx]
+local function pickSmartCell(cells)
+	if boardClickCount >= CONFIG.MaxClicksPerBoard then
+		return nil, nil
+	end
+
+	for offset = 0, #smartOrder - 1 do
+		local posIdx = ((smartPointer - 1 + offset) % #smartOrder) + 1
+		local cellNum = smartOrder[posIdx]
 		if not triedInBoard[cellNum] and cells[cellNum] then
-			spreadPointer = (posIdx % #spreadOrder) + 1
+			smartPointer = (posIdx % #smartOrder) + 1
 			return cellNum, cells[cellNum]
 		end
 	end
 
 	for idx = 1, 35 do
 		if not triedInBoard[idx] and cells[idx] then
-			return idx, cells[idx]
-		end
-	end
-
-	triedInBoard = {}
-	for idx = 1, 35 do
-		if cells[idx] then
 			return idx, cells[idx]
 		end
 	end
@@ -185,7 +185,8 @@ local function stepDigHunt()
 	local gui = playerGui:FindFirstChild("DigHuntGui")
 	if not gui or not gui.Enabled then
 		triedInBoard = {}
-		spreadPointer = 1
+		boardClickCount = 0
+		smartPointer = 1
 		return false
 	end
 
@@ -207,15 +208,19 @@ local function stepDigHunt()
 			local txt = (d:IsA("TextButton") and d.Text) or ""
 			if txt:find("เริ่มขุด", 1, true) then
 				triedInBoard = {}
-				spreadPointer = 1
+				boardClickCount = 0
+				smartPointer = 1
 				triggerClick(d, "เริ่มขุด")
 				task.wait(0.6)
 				return true
 			elseif txt:find("ขุดต่อ", 1, true) then
+				triedInBoard = {}
+				boardClickCount = 0
+				smartPointer = 1
 				triggerClick(d, "ขุดต่อ!")
 				task.wait(0.6)
 				return true
-			elseif txt:find("เข้าใจแล้ว", 1, true) or txt:find("ตกลง", 1, true) then
+			elseif txt:find("ตกลง", 1, true) or txt:find("เข้าใจแล้ว", 1, true) then
 				triggerClick(d, txt)
 				task.wait(0.6)
 				return true
@@ -236,12 +241,16 @@ local function stepDigHunt()
 	end
 
 	if count > 0 then
-		local idx, btn = pickSpreadCell(cells)
+		local idx, btn = pickSmartCell(cells)
 		if btn then
 			triedInBoard[idx] = true
-			log("จิ้มกระจาย Cell" .. tostring(idx))
+			boardClickCount += 1
+			log(string.format("จิ้ม Cell%d (%d/%d)", idx, boardClickCount, CONFIG.MaxClicksPerBoard))
 			triggerClick(btn, "Cell" .. tostring(idx))
 			task.wait(CONFIG.CellClickDelay)
+			return true
+		else
+			task.wait(0.4)
 			return true
 		end
 	end
@@ -250,7 +259,7 @@ local function stepDigHunt()
 end
 
 local function runLoop()
-	log("เริ่มทำงาน")
+	log("เริ่มทำงาน (จำกัดจิ้มต่อกระดาน: " .. tostring(CONFIG.MaxClicksPerBoard) .. " ครั้ง)")
 	local lastIdleLog = 0
 	while isRunning do
 		local acted = stepDigHunt() or stepSearchMinigame()
