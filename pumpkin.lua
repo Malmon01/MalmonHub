@@ -8,7 +8,7 @@ local CONFIG = {
 	LoopDelay = 0.02,
 	HitCooldown = 0.55,
 	ZonePadding = 7,
-	CellClickDelay = 1.15,
+	CellClickDelay = 1.1,
 	MaxClicksPerBoard = 7,
 	KeyHold = 0.035,
 }
@@ -143,7 +143,7 @@ local function checkAlignmentSameColumn(digGui)
 	return false, nil
 end
 
--- ตรวจว่าช่อง cellBtn ที่เปิดไปแล้วมีออบเจกต์ลูกโทนไฟ/อุ่น/ร้อน หรือไม่
+-- ตรวจว่าช่องที่เปิดไปแล้วมีสี/ข้อความ/ไอคอนโทนไฟ (ส้ม/แดง/อุ่น/ร้อน) หรือไม่
 local function cellHasFire(cellBtn)
 	if not cellBtn then return false end
 	for _, d in ipairs(cellBtn:GetDescendants()) do
@@ -154,7 +154,6 @@ local function cellHasFire(cellBtn)
 					return true
 				end
 			end
-			-- ตรวจสีโทนส้ม/แดงของไอคอนไฟหรือกรอบสถานะ (เลี่ยงสีน้ำแข็ง/ฟ้า)
 			local col = nil
 			if d:IsA("ImageLabel") or d:IsA("ImageButton") then
 				col = d.ImageColor3
@@ -163,7 +162,8 @@ local function cellHasFire(cellBtn)
 			end
 			if col then
 				local r, g, b = col.R * 255, col.G * 255, col.B * 255
-				if r >= 180 and g >= 55 and g <= 185 and b <= 90 then
+				-- โทนส้ม/แดงของไฟ/อุ่น (เลี่ยงฟ้า/น้ำแข็งที่ b สูงกว่า r)
+				if r >= 175 and g >= 45 and g <= 195 and b <= 95 and r > b + 60 then
 					return true
 				end
 			end
@@ -172,7 +172,7 @@ local function cellHasFire(cellBtn)
 	return false
 end
 
--- คืนรายการช่องรอบ idx ตามลำดับรูป + : ล่าง -> ซ้าย -> ขวา -> บน
+-- 4 ทิศรอบช่อง: ล่าง -> ซ้าย -> ขวา -> บน
 local function getPlusNeighbors(idx)
 	local r = math.floor((idx - 1) / 7) + 1
 	local c = ((idx - 1) % 7) + 1
