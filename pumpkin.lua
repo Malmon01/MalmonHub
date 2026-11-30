@@ -12,7 +12,7 @@ local CONFIG = {
 
 local isRunning = false
 local farmThread = nil
-local dumpedDigGui = false
+local scannedDigOnce = false
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
@@ -97,22 +97,23 @@ local function clickTextButton(keywords)
 	return false
 end
 
-local function dumpDigHuntStructure(digGui)
-	if dumpedDigGui or not digGui then return end
-	dumpedDigGui = true
-	log("=== โครงสร้าง DigHuntGui ===")
-	local count = 0
+local function scanVisibleInDigHunt()
+	if scannedDigOnce then return end
+	local digGui = playerGui:FindFirstChild("DigHuntGui")
+	if not digGui then return end
+
+	local visibleList = {}
 	for _, obj in ipairs(digGui:GetDescendants()) do
-		if obj:IsA("GuiObject") then
-			count += 1
-			if count <= 60 then
-				local sz = obj.AbsoluteSize
-				log(string.format("[%s] %s | Vis=%s | Size=%.0fx%.0f",
-					obj.ClassName, obj.Name, tostring(obj.Visible), sz.X, sz.Y))
-			end
+		if obj:IsA("GuiObject") and obj.Visible then
+			local sz = obj.AbsoluteSize
+			table.insert(visibleList, string.format("%s(%s %.0fx%.0f)", obj.Name, obj.ClassName, sz.X, sz.Y))
 		end
 	end
-	log("=== รวม GuiObject ทั้งหมดใน DigHuntGui: " .. tostring(count) .. " ===")
+
+	if #visibleList > 0 then
+		scannedDigOnce = true
+		log("Visible ใน DigHuntGui (" .. #visibleList .. " ชิ้น): " .. table.concat(visibleList, ", "))
+	end
 end
 
 local function solveLockbox()
@@ -134,54 +135,52 @@ local function getDigTiles()
 	local digGui = playerGui:FindFirstChild("DigHuntGui")
 	if not digGui then return {} end
 
-	dumpDigHuntStructure(digGui)
+	scanVisibleInDigHunt()
 
-	local candidates = {}
-	local sizeBuckets = {}
-
+	-- ดึงทุก GuiObject ที่ Visible และมีขนาดสมเหตุสมผลสำหรับช่องตาราง (ไม่เอาทั้งหน้าจอ)
+	local allVis = {}
 	for _, obj in ipairs(digGui:GetDescendants()) do
 		if obj:IsA("GuiObject") and obj.Visible then
 			local sz = obj.AbsoluteSize
-			if sz.X >= 10 and sz.Y >= 10 and sz.X <= 400 and sz.Y <= 400 then
-				local key = string.format("%dx%d", math.floor(sz.X + 0.5), math.floor(sz.Y + 0.5))
-				sizeBuckets[key] = (sizeBuckets[key] or 0) + 1
-				table.insert(candidates, obj)
+			if sz.X >= 15 and sz.Y >= 15 and sz.X <= 300 and sz.Y <= 300 then
+				table.insert(allVis, obj)
 			end
 		end
 	end
 
-	local bestKey, bestCount = nil, 0
-	for k, cnt in pairs(sizeBuckets) do
-		if cnt >= 15 and cnt <= 60 and cnt > bestCount then
-			bestKey = k
-			bestCount = cnt
+	-- จัดกลุ่มตามขนาดใกล้เคียงกัน (เผื่อปัดเศษ 1-2 px)
+	local groups = {}
+	for _, obj in ipairs(allVis) do
+		local gx = math.floor((obj.AbsoluteSize.X + 2) / 5) * 5
+		local gy = math.floor((obj.AbsoluteSize.Y + 2) / 5) * 5
+		local key = gx .. "x" .. gy
+		groups[key] = groups[key] or {}
+		table.insert(groups[key], obj)
+	end
+
+	local bestGroup = {}
+	for _, list in pairs(groups) do
+		if #list >= 15 and #list <= 50 and #list > #bestGroup then
+			bestGroup = list
 		end
 	end
 
-	local tiles = {}
-	if bestKey then
-		for _, obj in ipairs(candidates) do
-			local key = string.format("%dx%d", math.floor(obj.AbsoluteSize.X + 0.5), math.floor(obj.AbsoluteSize.Y + 0.5))
-			if key == bestKey then
-				table.insert(tiles, obj)
-			end
-		end
-	else
-		for _, obj in ipairs(candidates) do
+	if #bestGroup == 0 then
+		for _, obj in ipairs(allVis) do
 			if obj:IsA("GuiButton") then
-				table.insert(tiles, obj)
+				table.insert(bestGroup, obj)
 			end
 		end
 	end
 
-	table.sort(tiles, function(a, b)
+	table.sort(bestGroup, function(a, b)
 		if math.abs(a.AbsolutePosition.Y - b.AbsolutePosition.Y) > 12 then
 			return a.AbsolutePosition.Y < b.AbsolutePosition.Y
 		end
 		return a.AbsolutePosition.X < b.AbsolutePosition.X
 	end)
 
-	return tiles
+	return bestGroup
 end
 
 local function solveDigHunt()
@@ -190,7 +189,7 @@ local function solveDigHunt()
 
 	log("เข้าด่าน 2 (DigHuntGui)")
 	local t0 = os.clock()
-	local lastZeroLog = 0
+	local lastLog = 0
 	while isRunning and (os.clock() - t0) < CONFIG.MaxWaitPerStage do
 		clickTextButton({ "เข้าใจแล้ว" })
 		if clickTextButton({ "ตกลง" }) then
@@ -201,7 +200,10 @@ local function solveDigHunt()
 		clickTextButton({ "เริ่มลุย" })
 		local tiles = getDigTiles()
 		if #tiles > 0 then
-			log("เจอช่องขุด: " .. tostring(#tiles))
+			if os.clock() - lastLog >= 1.5 then
+				lastLog = os.clock()
+				log("กำลังจิ้มช่องขุด จำนวน: " .. tostring(#tiles))
+			end
 			for _, tile in ipairs(tiles) do
 				if not isRunning or clickTextButton({ "ตกลง", "เข้าใจแล้ว" }) then
 					return true
@@ -212,9 +214,9 @@ local function solveDigHunt()
 				end
 			end
 		else
-			if os.clock() - lastZeroLog >= 2 then
-				lastZeroLog = os.clock()
-				log("ยังไม่เจอช่องขุดใน DigHuntGui...")
+			if os.clock() - lastLog >= 2 then
+				lastLog = os.clock()
+				log("ยังไม่เจอช่องที่ Visible ใน DigHuntGui")
 			end
 			task.wait(0.25)
 		end
