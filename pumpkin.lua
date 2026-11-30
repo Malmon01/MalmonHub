@@ -6,6 +6,7 @@ local playerGui = player:WaitForChild("PlayerGui")
 
 local CONFIG = {
 	ClickDelay = 0.16,
+	KeyHold = 0.04,
 }
 
 local isRunning = false
@@ -26,8 +27,8 @@ local function showDumpModal(textContent)
 	modalSg.Parent = playerGui
 
 	local boxFrame = Instance.new("Frame")
-	boxFrame.Size = UDim2.new(0.75, 0, 0.65, 0)
-	boxFrame.Position = UDim2.new(0.125, 0, 0.175, 0)
+	boxFrame.Size = UDim2.new(0.78, 0, 0.68, 0)
+	boxFrame.Position = UDim2.new(0.11, 0, 0.16, 0)
 	boxFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 	boxFrame.BorderSizePixel = 0
 	boxFrame.Parent = modalSg
@@ -58,7 +59,7 @@ local function showDumpModal(textContent)
 	scroll.Position = UDim2.fromOffset(10, 44)
 	scroll.BackgroundColor3 = Color3.fromRGB(12, 14, 18)
 	scroll.BorderSizePixel = 0
-	scroll.CanvasSize = UDim2.new(0, 0, 0, 1800)
+	scroll.CanvasSize = UDim2.new(0, 0, 0, 2200)
 	scroll.ScrollBarThickness = 8
 	scroll.Parent = boxFrame
 
@@ -82,28 +83,38 @@ local function showDumpModal(textContent)
 	end)
 end
 
-local function collectVisibleUiReport()
-	local lines = { "=== VISIBLE UI REPORT ===" }
-	for _, g in ipairs(playerGui:GetChildren()) do
-		if g:IsA("ScreenGui") and g.Enabled and g.Name ~= "GrubBotGui" and g.Name ~= "GrubDumpModal" then
-			table.insert(lines, "[GUI] " .. g.Name)
+local function dumpMinigameDetails()
+	local lines = { "=== DIG / LOCK / SEARCH DETAIL ===" }
+	for _, name in ipairs({ "DigHuntGui", "SearchMinigameGui", "LockboxGui" }) do
+		local g = playerGui:FindFirstChild(name)
+		if g then
+			table.insert(lines, string.format("[GUI] %s | Enabled=%s", g.Name, tostring(g.Enabled)))
 			for _, d in ipairs(g:GetDescendants()) do
-				if d:IsA("GuiObject") and d.Visible then
+				if d:IsA("GuiObject") then
 					local txt = ""
 					pcall(function()
 						if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
 							txt = tostring(d.Text):gsub("\n", " ")
 						end
 					end)
-					if d:IsA("GuiButton") or txt ~= "" or d.Name:lower():find("slot") or d.Name:lower():find("tile") or d.Name:lower():find("grid") then
-						table.insert(lines, string.format("  %s (%s) Sz=%.0fx%.0f Text='%s'",
-							d.Name, d.ClassName, d.AbsoluteSize.X, d.AbsoluteSize.Y, txt))
-					end
+					local pName = d.Parent and d.Parent.Name or "?"
+					table.insert(lines, string.format("  - %s (%s) P=%s Vis=%s Sz=%.0fx%.0f Pos=%.0f,%.0f Txt='%s'",
+						d.Name, d.ClassName, pName, tostring(d.Visible),
+						d.AbsoluteSize.X, d.AbsoluteSize.Y,
+						d.AbsolutePosition.X, d.AbsolutePosition.Y, txt))
 				end
 			end
 		end
 	end
 	return table.concat(lines, "\n")
+end
+
+local function pressKey(keyCode)
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
+		task.wait(CONFIG.KeyHold)
+		VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+	end)
 end
 
 local function clickGui(guiObj)
@@ -130,28 +141,38 @@ local function clickGui(guiObj)
 	return true
 end
 
-local function clickText(keywords)
-	for _, gui in ipairs(playerGui:GetChildren()) do
-		if gui:IsA("ScreenGui") and gui.Enabled and gui.Name ~= "GrubBotGui" and gui.Name ~= "GrubDumpModal" then
-			for _, desc in ipairs(gui:GetDescendants()) do
-				if desc:IsA("GuiObject") and desc.Visible then
-					local txt = ""
-					pcall(function()
-						if desc:IsA("TextButton") or desc:IsA("TextLabel") then
-							txt = desc.Text
-						end
-					end)
-					if txt ~= "" then
-						for _, kw in ipairs(keywords) do
-							if txt:find(kw, 1, true) then
-								local btn = desc:IsA("GuiButton") and desc or desc:FindFirstAncestorWhichIsA("GuiButton") or desc
-								clickGui(btn)
-								task.wait(CONFIG.ClickDelay)
-								return true
-							end
-						end
-					end
-				end
+local function handleDigHuntGui()
+	local digGui = playerGui:FindFirstChild("DigHuntGui")
+	if not digGui or not digGui.Enabled then return false end
+
+	local acted = false
+	for _, d in ipairs(digGui:GetDescendants()) do
+		if d:IsA("GuiButton") and d.Visible then
+			local txt = (d:IsA("TextButton") and d.Text) or ""
+			if txt:find("ดันสลัก", 1, true) then
+				clickGui(d)
+				pressKey(Enum.KeyCode.Space)
+				acted = true
+			elseif txt:find("ตกลง", 1, true) or txt:find("ลุยต่อ", 1, true) or txt:find("เริ่มลุย", 1, true) then
+				clickGui(d)
+				acted = true
+			end
+		end
+	end
+	return acted
+end
+
+local function handleSearchMinigameGui()
+	local sGui = playerGui:FindFirstChild("SearchMinigameGui")
+	if not sGui or not sGui.Enabled then return false end
+
+	for _, d in ipairs(sGui:GetDescendants()) do
+		if d:IsA("GuiButton") and d.Visible then
+			local txt = (d:IsA("TextButton") and d.Text) or ""
+			if d.Name == "Dig" or txt:find("ขุด", 1, true) then
+				clickGui(d)
+				pressKey(Enum.KeyCode.F)
+				return true
 			end
 		end
 	end
@@ -161,8 +182,26 @@ end
 local function mainLoop()
 	log("เริ่มลูปทำงาน")
 	while isRunning do
-		clickText({ "เข้าใจแล้ว", "ลุยต่อ", "เริ่มลุย", "ตกลง", "ดันสลัก", "ขุด" })
-		task.wait(0.25)
+		local didDigHunt = handleDigHuntGui()
+		local didSearch = handleSearchMinigameGui()
+
+		if not didDigHunt and not didSearch then
+			for _, g in ipairs(playerGui:GetChildren()) do
+				if g:IsA("ScreenGui") and g.Enabled and g.Name ~= "GrubBotGui" and g.Name ~= "GrubDumpModal" then
+					for _, d in ipairs(g:GetDescendants()) do
+						if d:IsA("GuiButton") and d.Visible and d:IsA("TextButton") then
+							local t = d.Text
+							if t:find("เข้าใจแล้ว", 1, true) or t:find("ตกลง", 1, true) then
+								clickGui(d)
+								break
+							end
+						end
+					end
+				end
+			end
+		end
+
+		task.wait(CONFIG.ClickDelay)
 	end
 	log("หยุดลูปทำงาน")
 end
@@ -202,7 +241,7 @@ viewBtn.BackgroundColor3 = Color3.fromRGB(55, 105, 185)
 viewBtn.TextColor3 = Color3.new(1, 1, 1)
 viewBtn.Font = Enum.Font.GothamBold
 viewBtn.TextSize = 12
-viewBtn.Text = "สแกนดู UI"
+viewBtn.Text = "ดูโครงสร้างมินิเกม"
 viewBtn.Parent = panel
 
 btn.MouseButton1Click:Connect(function()
@@ -220,7 +259,7 @@ btn.MouseButton1Click:Connect(function()
 end)
 
 viewBtn.MouseButton1Click:Connect(function()
-	showDumpModal(collectVisibleUiReport())
+	showDumpModal(dumpMinigameDetails())
 end)
 
-log("พร้อมใช้งาน กด สแกนดู UI เพื่อเปิดหน้าต่างข้อความ")
+log("พร้อมใช้งาน กด ออโต้กรุ: เปิด ตอนอยู่หน้ามินิเกมได้เลย")
