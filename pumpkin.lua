@@ -1,19 +1,27 @@
 local Players = game:GetService("Players")
-local UserInputService = game:GetService("UserInputService")
-local VirtualInputManager = game:GetService("VirtualInputManager")
-
 local player = Players.LocalPlayer
-local playerGui = player:WaitForChild("PlayerGui")
 
 local CONFIG = {
 	WarpDelay = 0.45,
 	ClickDelay = 0.14,
 	MaxWaitPerStage = 45,
-	ToggleKey = Enum.KeyCode.RightControl,
 }
 
 local isRunning = false
 local farmThread = nil
+
+local function getParentTarget()
+	local target = nil
+	pcall(function()
+		if typeof(gethui) == "function" then
+			target = gethui()
+		end
+	end)
+	if not target then
+		target = player:WaitForChild("PlayerGui")
+	end
+	return target
+end
 
 local function getRootPart()
 	local char = player.Character or player.CharacterAdded:Wait()
@@ -28,24 +36,40 @@ local function clickGuiCenter(guiObj)
 
 	local x = pos.X + (size.X * 0.5)
 	local y = pos.Y + (size.Y * 0.5)
-	pcall(function()
-		VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+
+	local ok = pcall(function()
+		local vim = game:GetService("VirtualInputManager")
+		vim:SendMouseButtonEvent(x, y, 0, true, game, 1)
 		task.wait(0.04)
-		VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+		vim:SendMouseButtonEvent(x, y, 0, false, game, 1)
 	end)
+
+	if not ok and typeof(mouse1click) == "function" then
+		pcall(function()
+			mousemoveabs(x, y)
+			task.wait(0.02)
+			mouse1click()
+		end)
+	end
 	return true
 end
 
 local function pressSpace()
-	pcall(function()
-		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+	local ok = pcall(function()
+		local vim = game:GetService("VirtualInputManager")
+		vim:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
 		task.wait(0.05)
-		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+		vim:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
 	end)
+
+	if not ok and typeof(keytap) == "function" then
+		pcall(function() keytap(0x20) end)
+	end
 end
 
 local function handleRewardModal()
-	local modalGui = playerGui:FindFirstChild("SianModalUI")
+	local pGui = player:FindFirstChild("PlayerGui")
+	local modalGui = pGui and pGui:FindFirstChild("SianModalUI")
 	local root = modalGui and modalGui:FindFirstChild("Root")
 	if not root or not root.Visible then return false end
 
@@ -64,7 +88,8 @@ local function handleRewardModal()
 end
 
 local function solveLockbox()
-	local lockGui = playerGui:FindFirstChild("LockboxGui")
+	local pGui = player:FindFirstChild("PlayerGui")
+	local lockGui = pGui and pGui:FindFirstChild("LockboxGui")
 	local root = lockGui and lockGui:FindFirstChild("Root")
 	if not root then return end
 
@@ -103,7 +128,8 @@ local function solveLockbox()
 end
 
 local function getDigTiles()
-	local digGui = playerGui:FindFirstChild("DigHuntGui")
+	local pGui = player:FindFirstChild("PlayerGui")
+	local digGui = pGui and pGui:FindFirstChild("DigHuntGui")
 	local root = digGui and digGui:FindFirstChild("Root")
 	if not root or not root.Visible then return {} end
 
@@ -127,7 +153,8 @@ local function getDigTiles()
 end
 
 local function solveDigHunt()
-	local digGui = playerGui:FindFirstChild("DigHuntGui")
+	local pGui = player:FindFirstChild("PlayerGui")
+	local digGui = pGui and pGui:FindFirstChild("DigHuntGui")
 	local root = digGui and digGui:FindFirstChild("Root")
 	if not root then return end
 
@@ -164,12 +191,8 @@ local function farmSpot(spot)
 	if not isRunning then return end
 
 	local prompt = spot:FindFirstChildWhichIsA("ProximityPrompt", true)
-	if prompt then
-		if typeof(fireproximityprompt) == "function" then
-			fireproximityprompt(prompt)
-		else
-			warn("Executor นี้ไม่รองรับ fireproximityprompt")
-		end
+	if prompt and typeof(fireproximityprompt) == "function" then
+		pcall(function() fireproximityprompt(prompt) end)
 	end
 
 	task.wait(0.6)
@@ -197,21 +220,49 @@ local function farmLoop()
 	end
 end
 
--- ลบปุ่มเก่าถ้าเคยรันซ้ำ
-local oldGui = playerGui:FindFirstChild("AutoGrubToggleGui")
+local parentTarget = getParentTarget()
+local oldGui = parentTarget:FindFirstChild("AutoGrubToggleGui")
 if oldGui then oldGui:Destroy() end
 
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "AutoGrubToggleGui"
 screenGui.ResetOnSpawn = false
-screenGui.DisplayOrder = 999
-screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-screenGui.Parent = playerGui
+screenGui.DisplayOrder = 9999
+screenGui.Parent = parentTarget
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(180, 52)
-panel.Position = UDim2.new(0.5, -90, 0.08, 0)
+panel.Size = UDim2.fromOffset(180, 48)
+panel.Position = UDim2.new(0.5, -90, 0.1, 0)
 panel.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
 panel.BorderSizePixel = 0
 panel.Active = true
-panel
+panel.Draggable = true
+panel.Parent = screenGui
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(1, -10, 1, -10)
+toggleBtn.Position = UDim2.fromOffset(5, 5)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 14
+toggleBtn.Text = "ออโต้กรุ: ปิด"
+toggleBtn.Parent = panel
+
+local function updateToggleState(state)
+	isRunning = state
+	if isRunning then
+		toggleBtn.Text = "ออโต้กรุ: เปิด"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(40, 170, 90)
+		if not farmThread or coroutine.status(farmThread) == "dead" then
+			farmThread = task.spawn(farmLoop)
+		end
+	else
+		toggleBtn.Text = "ออโต้กรุ: ปิด"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+	end
+end
+
+toggleBtn.MouseButton1Click:Connect(function()
+	updateToggleState(not isRunning)
+end)
