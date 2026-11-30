@@ -5,16 +5,15 @@ local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
 local CONFIG = {
-	LoopDelay = 0.03,
-	HitCooldown = 0.45,
-	CellClickDelay = 0.45,
+	LoopDelay = 0.04,
+	HitCooldown = 0.65, -- เว้นระยะหลังกดติด เพื่อรอให้ช่องถัดไป/สถานะนิ่งก่อน
+	CellClickDelay = 0.5,
 	KeyHold = 0.04,
 }
 
 local isRunning = false
 local farmThread = nil
 local lastHitTime = 0
-local lastDebugLog = 0
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
@@ -24,7 +23,6 @@ local function isActuallyVisible(guiObj)
 	if not guiObj or not guiObj:IsA("GuiObject") then return false end
 	if guiObj.AbsoluteSize.X <= 4 or guiObj.AbsoluteSize.Y <= 4 then return false end
 
-	-- กรองออบเจกต์ที่หลุดออกนอกจอ (1280x720)
 	local pos = guiObj.AbsolutePosition
 	local sz = guiObj.AbsoluteSize
 	if pos.X + sz.X < 0 or pos.X > 1600 or pos.Y + sz.Y < 0 or pos.Y > 1000 then
@@ -43,18 +41,33 @@ local function isActuallyVisible(guiObj)
 	return true
 end
 
-local function pressKey(keyCode, label)
-	log("ส่งคีย์: " .. tostring(label))
+local function triggerPryAction(btn)
+	log("กดปุ่ม: ดันสลัก! + Space")
 	pcall(function()
-		VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
+		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
 		task.wait(CONFIG.KeyHold)
-		VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
 	end)
+
+	if btn and isActuallyVisible(btn) then
+		local cx = btn.AbsolutePosition.X + (btn.AbsoluteSize.X * 0.5)
+		local cy = btn.AbsolutePosition.Y + (btn.AbsoluteSize.Y * 0.5)
+		pcall(function()
+			if typeof(firesignal) == "function" then
+				firesignal(btn.Activated)
+			end
+		end)
+		pcall(function()
+			VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+			task.wait(0.02)
+			VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+		end)
+	end
 end
 
 local function triggerClick(btn, label)
 	if not isActuallyVisible(btn) then return false end
-	log("กดปุ่ม: " .. tostring(label) .. " (" .. btn.Name .. ")")
+	log("กดปุ่ม: " .. tostring(label))
 
 	local cx = btn.AbsolutePosition.X + (btn.AbsoluteSize.X * 0.5)
 	local cy = btn.AbsolutePosition.Y + (btn.AbsoluteSize.Y * 0.5)
@@ -75,7 +88,6 @@ local function triggerClick(btn, label)
 	return true
 end
 
--- เช็กเฉพาะว่าหน้าไขกุญแจกำลังเปิดอยู่จริงหรือไม่ (ดูจากปุ่ม ดันสลัก! ที่มองเห็นบนจอ)
 local function findActivePryButton(digGui)
 	for _, d in ipairs(digGui:GetDescendants()) do
 		if d:IsA("TextButton") and d.Text:find("ดันสลัก", 1, true) and isActuallyVisible(d) then
@@ -85,49 +97,38 @@ local function findActivePryButton(digGui)
 	return nil
 end
 
--- ค้นหาแถบสีขาว (เส้นขีดบาง) และโซนเป้าหมาย (แถบหนาในกรอบเกม)
-local function checkAlignment(digGui)
-	local candidates = {}
+-- จับคู่เส้นขีดกับโซนเป้าหมายที่อยู่แนวแกน X เดียวกันเท่านั้น
+local function checkAlignmentSameColumn(digGui)
+	local thins = {}
+	local zones = {}
+
 	for _, d in ipairs(digGui:GetDescendants()) do
 		if d:IsA("GuiObject") and not d:IsA("TextLabel") and not d:IsA("TextButton") and isActuallyVisible(d) then
 			local px, py = d.AbsolutePosition.X, d.AbsolutePosition.Y
 			local sx, sy = d.AbsoluteSize.X, d.AbsoluteSize.Y
-			-- อยู่บริเวณกึ่งกลางจอโซนมินิเกมไขกุญแจ
 			if px >= 300 and px <= 950 and py >= 180 and py <= 460 and sx >= 50 and sx <= 200 then
-				table.insert(candidates, { obj = d, x = px, y = py, w = sx, h = sy })
+				local item = { x = px, y = py, w = sx, h = sy }
+				if sy <= 14 then
+					table.insert(thins, item)
+				elseif sy > 14 and sy <= 120 then
+					table.insert(zones, item)
+				end
 			end
 		end
 	end
 
-	local thinBar = nil
-	local zoneBar = nil
-
-	for _, c in ipairs(candidates) do
-		if c.h <= 14 then
-			-- ถ้ามีเส้นบางหลายอัน ให้เลือกอันที่เปลี่ยนตำแหน่งแกน Y (เส้นขีดวิ่ง)
-			if not thinBar or c.h < thinBar.h then
-				thinBar = c
+	for _, t in ipairs(thins) do
+		local tCenterX = t.x + (t.w * 0.5)
+		local tCenterY = t.y + (t.h * 0.5)
+		for _, z in ipairs(zones) do
+			local zCenterX = z.x + (z.w * 0.5)
+			if math.abs(tCenterX - zCenterX) <= 25 then
+				local topY = z.y - 2
+				local botY = z.y + z.h + 2
+				if tCenterY >= topY and tCenterY <= botY then
+					return true, string.format("X=%.0f ขีดY=%.0f ตรงโซน [%.0f..%.0f]", tCenterX, tCenterY, topY, botY)
+				end
 			end
-		elseif c.h > 14 and c.h <= 140 then
-			if not zoneBar or c.h < zoneBar.h then
-				zoneBar = c
-			end
-		end
-	end
-
-	if os.clock() - lastDebugLog >= 0.6 then
-		lastDebugLog = os.clock()
-		local tInfo = thinBar and string.format("ขีด(%.0f,%.0f %.0fx%.0f)", thinBar.x, thinBar.y, thinBar.w, thinBar.h) or "ขีด=nil"
-		local zInfo = zoneBar and string.format("โซน(%.0f,%.0f %.0fx%.0f)", zoneBar.x, zoneBar.y, zoneBar.w, zoneBar.h) or "โซน=nil"
-		log(tInfo .. " | " .. zInfo)
-	end
-
-	if thinBar and zoneBar then
-		local barCenterY = thinBar.y + (thinBar.h * 0.5)
-		local topY = zoneBar.y - 4
-		local botY = zoneBar.y + zoneBar.h + 4
-		if barCenterY >= topY and barCenterY <= botY then
-			return true, string.format("ขีดY=%.0f อยู่ในโซน [%.0f..%.0f]", barCenterY, topY, botY)
 		end
 	end
 
@@ -143,7 +144,6 @@ local function stepSearchMinigame()
 			local txt = (d:IsA("TextButton") and d.Text) or ""
 			if d.Name == "Dig" or txt:find("ขุด", 1, true) then
 				triggerClick(d, "ขุด!")
-				pressKey(Enum.KeyCode.F, "F")
 				task.wait(0.6)
 				return true
 			end
@@ -159,12 +159,11 @@ local function stepDigHunt()
 	local pryBtn = findActivePryButton(gui)
 	if pryBtn then
 		if (os.clock() - lastHitTime) >= CONFIG.HitCooldown then
-			local hit, detail = checkAlignment(gui)
+			local hit, detail = checkAlignmentSameColumn(gui)
 			if hit then
 				lastHitTime = os.clock()
 				log("ตรงโซน! " .. tostring(detail))
-				triggerClick(pryBtn, "ดันสลัก!")
-				pressKey(Enum.KeyCode.Space, "Space")
+				triggerPryAction(pryBtn)
 			end
 		end
 		return true
