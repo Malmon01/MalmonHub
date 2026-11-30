@@ -8,15 +8,16 @@ local CONFIG = {
 	LoopDelay = 0.02,
 	HitCooldown = 0.55,
 	ZonePadding = 7,
-	CellClickDelay = 1.2, -- รอผลหลังจิ้มแต่ละช่อง เพื่อไม่ให้รัวจนแรงขุดหมดไว
+	CellClickDelay = 1.15,
 	KeyHold = 0.035,
 }
 
 local isRunning = false
 local farmThread = nil
 local lastHitTime = 0
-local nextCellPointer = 1
 local triedInBoard = {}
+local spreadOrder = { 1, 4, 7, 16, 19, 22, 29, 32, 35, 2, 6, 10, 13, 18, 24, 27, 30, 34 }
+local spreadPointer = 1
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
@@ -137,21 +138,25 @@ local function checkAlignmentSameColumn(digGui)
 	return false, nil
 end
 
-local function pickNextBoardCell(cells)
-	-- เดินหน้าหาช่องถัดไปจากตัวชี้ปัจจุบันก่อน เพื่อไม่ให้ค้างอยู่ที่ Cell1
-	for offset = 0, 34 do
-		local idx = ((nextCellPointer - 1 + offset) % 35) + 1
+local function pickSpreadCell(cells)
+	for offset = 0, #spreadOrder - 1 do
+		local posIdx = ((spreadPointer - 1 + offset) % #spreadOrder) + 1
+		local cellNum = spreadOrder[posIdx]
+		if not triedInBoard[cellNum] and cells[cellNum] then
+			spreadPointer = (posIdx % #spreadOrder) + 1
+			return cellNum, cells[cellNum]
+		end
+	end
+
+	for idx = 1, 35 do
 		if not triedInBoard[idx] and cells[idx] then
-			nextCellPointer = (idx % 35) + 1
 			return idx, cells[idx]
 		end
 	end
 
-	-- ถ้าลองครบทุกช่องแล้วยังไม่จบ ให้รีเซ็ตแล้วเริ่มใหม่
 	triedInBoard = {}
 	for idx = 1, 35 do
 		if cells[idx] then
-			nextCellPointer = (idx % 35) + 1
 			return idx, cells[idx]
 		end
 	end
@@ -180,7 +185,7 @@ local function stepDigHunt()
 	local gui = playerGui:FindFirstChild("DigHuntGui")
 	if not gui or not gui.Enabled then
 		triedInBoard = {}
-		nextCellPointer = 1
+		spreadPointer = 1
 		return false
 	end
 
@@ -202,7 +207,7 @@ local function stepDigHunt()
 			local txt = (d:IsA("TextButton") and d.Text) or ""
 			if txt:find("เริ่มขุด", 1, true) then
 				triedInBoard = {}
-				nextCellPointer = 1
+				spreadPointer = 1
 				triggerClick(d, "เริ่มขุด")
 				task.wait(0.6)
 				return true
@@ -231,10 +236,10 @@ local function stepDigHunt()
 	end
 
 	if count > 0 then
-		local idx, btn = pickNextBoardCell(cells)
+		local idx, btn = pickSpreadCell(cells)
 		if btn then
 			triedInBoard[idx] = true
-			log("จิ้ม Cell" .. tostring(idx))
+			log("จิ้มกระจาย Cell" .. tostring(idx))
 			triggerClick(btn, "Cell" .. tostring(idx))
 			task.wait(CONFIG.CellClickDelay)
 			return true
