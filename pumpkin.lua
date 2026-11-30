@@ -6,10 +6,36 @@ local playerGui = player:WaitForChild("PlayerGui")
 
 local isRunning = false
 local farmThread = nil
-local dumpedLockbox = false
+local scannedOnce = false
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
+end
+
+local function scanAllVisibleUIs()
+	if scannedOnce then return end
+	scannedOnce = true
+
+	log("=== สแกน ScreenGui ที่เปิดอยู่ ===")
+	for _, g in ipairs(playerGui:GetChildren()) do
+		if g:IsA("ScreenGui") and g.Enabled then
+			log("GUI: " .. g.Name .. " | Children=" .. #g:GetChildren())
+			for _, d in ipairs(g:GetDescendants()) do
+				if d:IsA("GuiObject") and d.Visible then
+					local extra = ""
+					pcall(function()
+						if d:IsA("TextLabel") or d:IsA("TextButton") then
+							extra = " Text='" .. tostring(d.Text) .. "'"
+						end
+					end)
+					if d:IsA("GuiButton") or extra ~= "" then
+						log("  -> " .. d.Name .. " [" .. d.ClassName .. "] Size=" .. math.floor(d.AbsoluteSize.X) .. "x" .. math.floor(d.AbsoluteSize.Y) .. extra)
+					end
+				end
+			end
+		end
+	end
+	log("=== จบการสแกน UI ===")
 end
 
 local function getRootPart()
@@ -27,33 +53,7 @@ local function getSpotCFrame(spot)
 
 	local part = spot:IsA("BasePart") and spot or spot:FindFirstChildWhichIsA("BasePart", true)
 	if part then return part.CFrame end
-
-	local okPos, pos = pcall(function() return spot.Position or spot.WorldPosition end)
-	if okPos and typeof(pos) == "Vector3" then return CFrame.new(pos) end
 	return nil
-end
-
-local function dumpLockboxTree(lockGui)
-	if dumpedLockbox or not lockGui then return end
-	dumpedLockbox = true
-	log("=== โครงสร้าง LockboxGui ===")
-	local idx = 0
-	for _, d in ipairs(lockGui:GetDescendants()) do
-		if d:IsA("GuiObject") then
-			idx += 1
-			if idx <= 80 then
-				local txt = ""
-				pcall(function()
-					if d:IsA("TextLabel") or d:IsA("TextButton") then
-						txt = " Text='" .. tostring(d.Text) .. "'"
-					end
-				end)
-				log(string.format("#%d %s (%s) Vis=%s Size=%.0fx%.0f%s",
-					idx, d.Name, d.ClassName, tostring(d.Visible), d.AbsoluteSize.X, d.AbsoluteSize.Y, txt))
-			end
-		end
-	end
-	log("=== รวม GuiObject ใน LockboxGui: " .. tostring(idx) .. " ===")
 end
 
 local function clickGui(guiObj)
@@ -80,7 +80,7 @@ local function clickGui(guiObj)
 	return true
 end
 
-local function clickAnyButtonWithText(keywords)
+local function clickText(keywords)
 	for _, gui in ipairs(playerGui:GetChildren()) do
 		if gui:IsA("ScreenGui") and gui.Enabled and gui.Name ~= "GrubBotGui" then
 			for _, desc in ipairs(gui:GetDescendants()) do
@@ -94,10 +94,9 @@ local function clickAnyButtonWithText(keywords)
 					if txt ~= "" then
 						for _, kw in ipairs(keywords) do
 							if txt:find(kw, 1, true) then
-								local targetBtn = desc:IsA("GuiButton") and desc or desc:FindFirstAncestorWhichIsA("GuiButton") or desc
-								log("เจอข้อความ '" .. txt .. "' -> คลิกที่ " .. targetBtn.Name .. " (" .. targetBtn.ClassName .. ")")
-								clickGui(targetBtn)
-								task.wait(0.25)
+								local btn = desc:IsA("GuiButton") and desc or desc:FindFirstAncestorWhichIsA("GuiButton") or desc
+								clickGui(btn)
+								task.wait(0.2)
 								return true
 							end
 						end
@@ -112,14 +111,12 @@ end
 local function mainLoop()
 	log("เริ่มลูปทำงาน")
 	while isRunning do
-		clickAnyButtonWithText({ "เข้าใจแล้ว", "ลุยต่อ", "เริ่มลุย", "ตกลง" })
+		clickText({ "เข้าใจแล้ว", "ลุยต่อ", "เริ่มลุย", "ตกลง", "ดันสลัก" })
 
 		local lockGui = playerGui:FindFirstChild("LockboxGui")
 		local lockRoot = lockGui and lockGui:FindFirstChild("Root")
 		if lockRoot and lockRoot.Visible then
-			dumpLockboxTree(lockGui)
-			clickAnyButtonWithText({ "ดันสลัก" })
-			task.wait(0.25)
+			scanAllVisibleUIs()
 		else
 			local spots = workspace:FindFirstChild("JungleSpots")
 			if spots then
@@ -128,10 +125,8 @@ local function mainLoop()
 					local cf = getSpotCFrame(spot)
 					if cf then
 						local hrp = getRootPart()
-						log("วาร์ปไปจุดที่ " .. i .. " (" .. spot.Name .. ") พิกัด: " .. tostring(cf.Position))
 						hrp.CFrame = cf * CFrame.new(0, 2.5, -2.5)
 						task.wait(0.35)
-						log("ตำแหน่งตัวละครหลังวาร์ป: " .. tostring(hrp.Position))
 
 						local prompt = spot:FindFirstChildWhichIsA("ProximityPrompt", true)
 						if prompt and typeof(fireproximityprompt) == "function" then
