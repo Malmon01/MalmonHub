@@ -1,4 +1,5 @@
 local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputManager")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local player = Players.LocalPlayer
@@ -8,7 +9,11 @@ local CONFIG = {
 	WarpDelay = 0.45,
 	ClickDelay = 0.14,
 	MaxWaitPerStage = 45,
+	ToggleKey = Enum.KeyCode.RightControl,
 }
+
+local isRunning = false
+local farmThread = nil
 
 local function getRootPart()
 	local char = player.Character or player.CharacterAdded:Wait()
@@ -35,7 +40,6 @@ local function pressSpace()
 	VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
 end
 
--- เช็กและกดปุ่ม "ตกลง" ใน SianModalUI เมื่อได้ของ
 local function handleRewardModal()
 	local modalGui = playerGui:FindFirstChild("SianModalUI")
 	local root = modalGui and modalGui:FindFirstChild("Root")
@@ -55,17 +59,15 @@ local function handleRewardModal()
 	return false
 end
 
--- มินิเกมขั้นที่ 1: LockboxGui
 local function solveLockbox()
 	local lockGui = playerGui:FindFirstChild("LockboxGui")
 	local root = lockGui and lockGui:FindFirstChild("Root")
 	if not root then return end
 
 	local startTime = os.clock()
-	while root.Visible and (os.clock() - startTime) < CONFIG.MaxWaitPerStage do
+	while isRunning and root.Visible and (os.clock() - startTime) < CONFIG.MaxWaitPerStage do
 		if handleRewardModal() then break end
 
-		-- ค้นหาแถบโซนและขีดที่กำลังเคลื่อนที่ภายใน LockboxGui.Root
 		local zoneObj, markerObj
 		for _, obj in ipairs(root:GetDescendants()) do
 			if obj:IsA("GuiObject") and obj.Visible then
@@ -79,16 +81,15 @@ local function solveLockbox()
 		end
 
 		if markerObj and zoneObj then
-			local mCenter = markerObj.AbsolutePosition.X + (markerObj.AbsoluteSize.X * 0.5)
+			local mCenterX = markerObj.AbsolutePosition.X + (markerObj.AbsoluteSize.X * 0.5)
 			local zLeft = zoneObj.AbsolutePosition.X
 			local zRight = zLeft + zoneObj.AbsoluteSize.X
 
-			-- รองรับทั้งแนวนอนและแนวตั้ง
 			local mCenterY = markerObj.AbsolutePosition.Y + (markerObj.AbsoluteSize.Y * 0.5)
 			local zTop = zoneObj.AbsolutePosition.Y
 			local zBot = zTop + zoneObj.AbsoluteSize.Y
 
-			if (mCenter >= zLeft and mCenter <= zRight) or (mCenterY >= zTop and mCenterY <= zBot) then
+			if (mCenterX >= zLeft and mCenterX <= zRight) or (mCenterY >= zTop and mCenterY <= zBot) then
 				pressSpace()
 				task.wait(0.25)
 			end
@@ -97,7 +98,6 @@ local function solveLockbox()
 	end
 end
 
--- ดึงรายการช่องดิน (35 ช่อง) จาก DigHuntGui
 local function getDigTiles()
 	local digGui = playerGui:FindFirstChild("DigHuntGui")
 	local root = digGui and digGui:FindFirstChild("Root")
@@ -106,7 +106,6 @@ local function getDigTiles()
 	local tiles = {}
 	for _, obj in ipairs(root:GetDescendants()) do
 		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Visible and obj.Active then
-			-- กรองเอาเฉพาะปุ่มขนาดใกล้เคียงช่องตาราง (ไม่เอาปุ่มปิด X หรือปุ่มปักธง)
 			local sz = obj.AbsoluteSize
 			if sz.X >= 35 and sz.X <= 160 and sz.Y >= 35 and sz.Y <= 160 then
 				table.insert(tiles, obj)
@@ -114,7 +113,6 @@ local function getDigTiles()
 		end
 	end
 
-	-- เรียงจากบนลงล่าง ซ้ายไปขวา
 	table.sort(tiles, function(a, b)
 		if math.abs(a.AbsolutePosition.Y - b.AbsolutePosition.Y) > 10 then
 			return a.AbsolutePosition.Y < b.AbsolutePosition.Y
@@ -124,21 +122,20 @@ local function getDigTiles()
 	return tiles
 end
 
--- มินิเกมขั้นที่ 2: DigHuntGui ไล่จิ้มจนได้ของ
 local function solveDigHunt()
 	local digGui = playerGui:FindFirstChild("DigHuntGui")
 	local root = digGui and digGui:FindFirstChild("Root")
 	if not root then return end
 
 	local startTime = os.clock()
-	while root.Visible and (os.clock() - startTime) < CONFIG.MaxWaitPerStage do
+	while isRunning and root.Visible and (os.clock() - startTime) < CONFIG.MaxWaitPerStage do
 		if handleRewardModal() then
 			return true
 		end
 
 		local tiles = getDigTiles()
 		for _, tile in ipairs(tiles) do
-			if not root.Visible or handleRewardModal() then
+			if not isRunning or not root.Visible or handleRewardModal() then
 				return true
 			end
 			if tile.Parent and tile.Visible and tile.Active then
@@ -152,14 +149,15 @@ local function solveDigHunt()
 	return handleRewardModal()
 end
 
--- วาร์ปไปจุดขุดและเล่นมินิเกมจนได้ของ
 local function farmSpot(spot)
+	if not isRunning then return end
 	local hrp = getRootPart()
 	local targetPart = spot:IsA("BasePart") and spot or spot:FindFirstChildWhichIsA("BasePart", true)
 	if not targetPart then return end
 
 	hrp.CFrame = targetPart.CFrame * CFrame.new(0, 3, -3)
 	task.wait(CONFIG.WarpDelay)
+	if not isRunning then return end
 
 	local prompt = spot:FindFirstChildWhichIsA("ProximityPrompt", true)
 	if prompt then
@@ -172,19 +170,78 @@ local function farmSpot(spot)
 	solveDigHunt()
 end
 
-local function startAutoFarm()
-	local spotsFolder = workspace:FindFirstChild("JungleSpots")
-	if not spotsFolder then
-		warn("ไม่พบ Workspace.JungleSpots")
-		return
-	end
-
-	for _, spot in ipairs(spotsFolder:GetChildren()) do
-		if spot.Parent then
-			farmSpot(spot)
-			task.wait(0.5)
+local function farmLoop()
+	while isRunning do
+		local spotsFolder = workspace:FindFirstChild("JungleSpots")
+		if not spotsFolder then
+			warn("ไม่พบ Workspace.JungleSpots")
+			task.wait(2)
+		else
+			for _, spot in ipairs(spotsFolder:GetChildren()) do
+				if not isRunning then break end
+				if spot.Parent then
+					farmSpot(spot)
+					task.wait(0.5)
+				end
+			end
 		end
+		task.wait(0.5)
 	end
 end
 
--- startAutoFarm() -- เรียกใช้งานเมื่อพร้อมทดสอบ
+-- [[ สร้างปุ่มเปิด/ปิด ลากย้ายได้ ]]
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AutoGrubToggleGui"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
+
+local panel = Instance.new("Frame")
+panel.Size = UDim2.fromOffset(180, 52)
+panel.Position = UDim2.new(0.5, -90, 0.08, 0)
+panel.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+panel.BorderSizePixel = 0
+panel.Active = true
+panel.Draggable = true
+panel.Parent = screenGui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = panel
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(1, -12, 1, -12)
+toggleBtn.Position = UDim2.fromOffset(6, 6)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 55)
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 14
+toggleBtn.Text = "ออโต้กรุ: ปิด"
+toggleBtn.Parent = panel
+
+local btnCorner = Instance.new("UICorner")
+btnCorner.CornerRadius = UDim.new(0, 8)
+btnCorner.Parent = toggleBtn
+
+local function updateToggleState(state)
+	isRunning = state
+	if isRunning then
+		toggleBtn.Text = "ออโต้กรุ: เปิด"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 95)
+		if not farmThread or coroutine.status(farmThread) == "dead" then
+			farmThread = task.spawn(farmLoop)
+		end
+	else
+		toggleBtn.Text = "ออโต้กรุ: ปิด"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 55)
+	end
+end
+
+toggleBtn.MouseButton1Click:Connect(function()
+	updateToggleState(not isRunning)
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if not gameProcessed and input.KeyCode == CONFIG.ToggleKey then
+		updateToggleState(not isRunning)
+	end
+end)
