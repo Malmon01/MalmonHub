@@ -8,8 +8,8 @@ local CONFIG = {
 	LoopDelay = 0.02,
 	HitCooldown = 0.55,
 	ZonePadding = 7,
-	CellClickDelay = 1.25,
-	MaxClicksPerBoard = 7, -- จำกัดจำนวนครั้งที่จิ้มต่อ 1 กระดาน (ตรงกับแรงขุด 7/7)
+	CellClickDelay = 1.15,
+	MaxClicksPerBoard = 7,
 	KeyHold = 0.035,
 }
 
@@ -18,8 +18,9 @@ local farmThread = nil
 local lastHitTime = 0
 local triedInBoard = {}
 local boardClickCount = 0
--- จุดสำรวจแบบตัดโซน (กลางกระดาน -> ซ้าย/ขวา -> บน/ล่าง)
-local smartOrder = { 18, 16, 20, 10, 12, 24, 26, 4, 32 }
+local lastCellIdx = nil
+local priorityQueue = {} -- คิวช่องเร่งด่วนรอบๆ จุดที่เจอคำใบ้ใกล้/อุ่น
+local smartOrder = { 18, 1, 7, 29, 35, 10, 12, 24, 26 }
 local smartPointer = 1
 
 local function log(msg)
@@ -141,27 +142,103 @@ local function checkAlignmentSameColumn(digGui)
 	return false, nil
 end
 
-local function pickSmartCell(cells)
-	if boardClickCount >= CONFIG.MaxClicksPerBoard then
-		return nil, nil
+-- คืนรายการช่องรอบๆ idx ที่ห่าง minDist..maxDist บนกระดาน 7x5 (1..35)
+local function getRingCells(idx, minDist, maxDist)
+	local r = math.floor((idx - 1) / 7) + 1
+	local c = ((idx - 1) % 7) + 1
+	local exactRing = {}
+	local outerRing = {}
+
+	for nr = 1, 5 do
+		for nc = 1, 7 do
+			local dist = math.max(math.abs(nr - r), math.abs(nc - c))
+			local nIdx = (nr - 1) * 7 + nc
+			if nIdx ~= idx then
+				if dist == minDist then
+					table.insert(exactRing, nIdx)
+				elseif dist > minDist and dist <= maxDist then
+					table.insert(outerRing, nIdx)
+				end
+			end
+		end
 	end
 
+	for _, nIdx in ipairs(outerRing) do
+		table.insert(exactRing, nIdx)
+	end
+	return exactRing
+end
+
+-- อ่านคำใบ้ความร้อนล่าสุดใน DigHuntGui (ละเว้นข้อความอธิบายกติกาหลัก)
+local function detectNearHeat(digGui)
+	for _, d in ipairs(digGui:GetDescendants()) do
+		if d:IsA("TextLabel") and isActuallyVisible(d) then
+			local t = d.Text
+			if #t > 0 and #t <= 80 and not t:find("คำใบ้ความร้อน (ห่างจากพระ)", 1, true) then
+				if t:find("ร้อนจัด", 1, true) then
+					return "HOT"
+				elseif t:find("อุ่น", 1, true) then
+					return "WARM"
+				end
+			end
+		end
+	end
+	return nil
+end
+
+-- อัปเดตคิวเร่งด่วนรอบช่องล่าสุดเมื่อเจอคำใบ้ว่าใกล้/อุ่น
+local function refreshPriorityFromLastCell(digGui)
+	if not lastCellIdx then return end
+	local heat = detectNearHeat(digGui)
+	if heat == "HOT" then
+		priorityQueue = getRingCells(lastCellIdx, 1, 1)
+		log("เจอ ร้อนจัด! ไล่ช่องติดกันรอบ Cell" .. tostring(lastCellIdx))
+	elseif heat == "WARM" then
+		priorityQueue = getRingCells(lastCellIdx, 1, 2)
+		log("เจอ อุ่น! ไล่ช่องรอบๆ Cell" .. tostring(lastCellIdx))
+	end
+end
+
+local function pickNextCell(digGui, cells)
+	if boardClickCount >= CONFIG.MaxClicksPerBoard then
+		return nil, nil, nil
+	end
+
+	refreshPriorityFromLastCell(digGui)
+
+	-- 1. หารอบๆ จุดที่เจอคำใบ้ใกล้/อุ่นก่อนเสมอ
+	while #priorityQueue > 0 do
+		local cand = table.remove(priorityQueue, 1)
+		if not triedInBoard[cand] and cells[cand] then
+			return cand, cells[cand], "หารอบจุดใกล้/อุ่น"
+		end
+	end
+
+	-- 2. ถ้าไม่มีคิวเร่งด่วน ให้จิ้มจุดสำรวจแบบกระจายโซน
 	for offset = 0, #smartOrder - 1 do
 		local posIdx = ((smartPointer - 1 + offset) % #smartOrder) + 1
 		local cellNum = smartOrder[posIdx]
 		if not triedInBoard[cellNum] and cells[cellNum] then
 			smartPointer = (posIdx % #smartOrder) + 1
-			return cellNum, cells[cellNum]
+			return cellNum, cells[cellNum], "สำรวจโซนใหม่"
 		end
 	end
 
 	for idx = 1, 35 do
 		if not triedInBoard[idx] and cells[idx] then
-			return idx, cells[idx]
+			return idx, cells[idx], "ไล่ช่องที่เหลือ"
 		end
 	end
 
-	return nil, nil
+	return nil, nil, nil
+end
+
+local function resetBoardState()
+	triedInBoard = {}
+	boardClickCount = 0
+	lastCellIdx = nil
+	priorityQueue = {}
+	smartPointer = 1
 end
 
 local function stepSearchMinigame()
@@ -184,9 +261,7 @@ end
 local function stepDigHunt()
 	local gui = playerGui:FindFirstChild("DigHuntGui")
 	if not gui or not gui.Enabled then
-		triedInBoard = {}
-		boardClickCount = 0
-		smartPointer = 1
+		resetBoardState()
 		return false
 	end
 
@@ -207,16 +282,12 @@ local function stepDigHunt()
 		if d:IsA("GuiButton") and isActuallyVisible(d) then
 			local txt = (d:IsA("TextButton") and d.Text) or ""
 			if txt:find("เริ่มขุด", 1, true) then
-				triedInBoard = {}
-				boardClickCount = 0
-				smartPointer = 1
+				resetBoardState()
 				triggerClick(d, "เริ่มขุด")
 				task.wait(0.6)
 				return true
 			elseif txt:find("ขุดต่อ", 1, true) then
-				triedInBoard = {}
-				boardClickCount = 0
-				smartPointer = 1
+				resetBoardState()
 				triggerClick(d, "ขุดต่อ!")
 				task.wait(0.6)
 				return true
@@ -241,11 +312,12 @@ local function stepDigHunt()
 	end
 
 	if count > 0 then
-		local idx, btn = pickSmartCell(cells)
+		local idx, btn, reason = pickNextCell(gui, cells)
 		if btn then
 			triedInBoard[idx] = true
 			boardClickCount += 1
-			log(string.format("จิ้ม Cell%d (%d/%d)", idx, boardClickCount, CONFIG.MaxClicksPerBoard))
+			lastCellIdx = idx
+			log(string.format("จิ้ม Cell%d (%d/%d) [%s]", idx, boardClickCount, CONFIG.MaxClicksPerBoard, tostring(reason)))
 			triggerClick(btn, "Cell" .. tostring(idx))
 			task.wait(CONFIG.CellClickDelay)
 			return true
@@ -259,7 +331,7 @@ local function stepDigHunt()
 end
 
 local function runLoop()
-	log("เริ่มทำงาน (จำกัดจิ้มต่อกระดาน: " .. tostring(CONFIG.MaxClicksPerBoard) .. " ครั้ง)")
+	log("เริ่มทำงาน")
 	local lastIdleLog = 0
 	while isRunning do
 		local acted = stepDigHunt() or stepSearchMinigame()
