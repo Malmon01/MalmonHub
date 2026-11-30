@@ -5,14 +5,15 @@ local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
 local CONFIG = {
-	LoopDelay = 0.25,
-	LockPickDelay = 1.05, -- ปรับเพิ่ม/ลดตามความเร็วเข็ม (แนะนำ 0.9 - 1.3)
+	LoopDelay = 0.04,        -- เช็กถี่พอสมควรเพื่อจับจังหวะเส้นขีดผ่านแถบเป้าหมาย
+	HitCooldown = 0.45,      -- หลังกดติด 1 ครั้ง ให้รอก่อนกดรอบถัดไปกันกดเบิ้ลช่องเดิม
 	CellClickDelay = 0.45,
 	KeyHold = 0.04,
 }
 
 local isRunning = false
 local farmThread = nil
+local lastHitTime = 0
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
@@ -53,8 +54,6 @@ local function triggerClick(btn, label)
 	pcall(function()
 		if typeof(firesignal) == "function" then
 			firesignal(btn.MouseButton1Click)
-			firesignal(btn.MouseButton1Down)
-			firesignal(btn.MouseButton1Up)
 			firesignal(btn.Activated)
 		end
 	end)
@@ -68,27 +67,6 @@ local function triggerClick(btn, label)
 	return true
 end
 
-local function scanDigHuntChildren()
-	local digGui = playerGui:FindFirstChild("DigHuntGui")
-	if not digGui then
-		log("ไม่พบ DigHuntGui")
-		return
-	end
-	log("=== สแกน DigHuntGui (Enabled=" .. tostring(digGui.Enabled) .. ") ===")
-	for i, d in ipairs(digGui:GetDescendants()) do
-		if d:IsA("GuiObject") and i <= 90 then
-			local txt = ""
-			if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
-				txt = " Txt='" .. tostring(d.Text):gsub("\n", " ") .. "'"
-			end
-			log(string.format("  %s [%s] Vis=%s Pos=%.0f,%.0f Sz=%.0fx%.0f%s",
-				d.Name, d.ClassName, tostring(isActuallyVisible(d)),
-				d.AbsolutePosition.X, d.AbsolutePosition.Y,
-				d.AbsoluteSize.X, d.AbsoluteSize.Y, txt))
-		end
-	end
-end
-
 local function findPryButton(gui)
 	for _, d in ipairs(gui:GetDescendants()) do
 		if d:IsA("GuiButton") and isActuallyVisible(d) and d:IsA("TextButton") then
@@ -98,6 +76,58 @@ local function findPryButton(gui)
 		end
 	end
 	return nil
+end
+
+-- ค้นหาคอลัมน์ช่อง 1-5 (ขนาดราว 110x250) ที่กำลังมีแถบเป้าหมายและเส้นขีด Visible อยู่ข้างใน
+local function isNeedleAlignedInActiveColumn(gui)
+	local columns = {}
+	for _, d in ipairs(gui:GetDescendants()) do
+		if d:IsA("Frame") and isActuallyVisible(d) then
+			local sx, sy = d.AbsoluteSize.X, d.AbsoluteSize.Y
+			if sx >= 95 and sx <= 130 and sy >= 200 and sy <= 290 then
+				table.insert(columns, d)
+			end
+		end
+	end
+
+	-- เรียงคอลัมน์จากซ้ายไปขวา
+	table.sort(columns, function(a, b)
+		return a.AbsolutePosition.X < b.AbsolutePosition.X
+	end)
+
+	for _, col in ipairs(columns) do
+		local colMinX = col.AbsolutePosition.X - 4
+		local colMaxX = col.AbsolutePosition.X + col.AbsoluteSize.X + 4
+
+		local targetZone = nil
+		local needleBar = nil
+
+		for _, child in ipairs(col:GetDescendants()) do
+			if child:IsA("GuiObject") and isActuallyVisible(child) then
+				local px = child.AbsolutePosition.X
+				local sx, sy = child.AbsoluteSize.X, child.AbsoluteSize.Y
+				if px >= colMinX and px <= colMaxX and sx >= 50 then
+					-- เส้นขีดมักบางมาก (sy <= 12) ส่วนแถบเป้าหมายหนากว่า (sy > 12)
+					if sy <= 12 then
+						needleBar = child
+					elseif sy > 12 and sy < 120 then
+						targetZone = child
+					end
+				end
+			end
+		end
+
+		if targetZone and needleBar then
+			local nCenterY = needleBar.AbsolutePosition.Y + (needleBar.AbsoluteSize.Y * 0.5)
+			local zTop = targetZone.AbsolutePosition.Y - 3
+			local zBot = targetZone.AbsolutePosition.Y + targetZone.AbsoluteSize.Y + 3
+			if nCenterY >= zTop and nCenterY <= zBot then
+				return true, string.format("เส้น Y=%.0f ตรงแถบ [%.0f..%.0f]", nCenterY, zTop, zBot)
+			end
+		end
+	end
+
+	return false, nil
 end
 
 local function stepSearchMinigame()
@@ -122,14 +152,22 @@ local function stepDigHunt()
 	local gui = playerGui:FindFirstChild("DigHuntGui")
 	if not gui or not gui.Enabled then return false end
 
+	-- 1. หน้าไขกุญแจ: รอจนเส้นขีดอยู่ตรงแถบเป้าหมายก่อนค่อยกด
 	local pryBtn = findPryButton(gui)
 	if pryBtn then
-		triggerClick(pryBtn, "ดันสลัก!")
-		pressKey(Enum.KeyCode.Space, "Space")
-		task.wait(CONFIG.LockPickDelay)
+		if (os.clock() - lastHitTime) >= CONFIG.HitCooldown then
+			local aligned, info = isNeedleAlignedInActiveColumn(gui)
+			if aligned then
+				lastHitTime = os.clock()
+				log("ตรงจังหวะ! (" .. tostring(info) .. ")")
+				triggerClick(pryBtn, "ดันสลัก!")
+				pressKey(Enum.KeyCode.Space, "Space")
+			end
+		end
 		return true
 	end
 
+	-- 2. ปุ่มดำเนินการต่อ / เริ่มขุด / ตกลง
 	for _, d in ipairs(gui:GetDescendants()) do
 		if d:IsA("GuiButton") and isActuallyVisible(d) then
 			local txt = (d:IsA("TextButton") and d.Text) or ""
@@ -149,6 +187,7 @@ local function stepDigHunt()
 		end
 	end
 
+	-- 3. กระดาน Cell1 - Cell35
 	local foundCells = {}
 	for _, d in ipairs(gui:GetDescendants()) do
 		if d:IsA("GuiButton") and isActuallyVisible(d) then
@@ -171,7 +210,7 @@ local function stepDigHunt()
 end
 
 local function runLoop()
-	log("เริ่มทำงาน (LockPickDelay=" .. tostring(CONFIG.LockPickDelay) .. " วิ)")
+	log("เริ่มทำงาน (โหมดจับจังหวะแถบเป้าหมาย)")
 	local lastIdleLog = 0
 	while isRunning do
 		local acted = stepDigHunt() or stepSearchMinigame()
@@ -194,8 +233,8 @@ sg.DisplayOrder = 999999
 sg.Parent = playerGui
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(186, 84)
-panel.Position = UDim2.new(0.5, -93, 0.06, 0)
+panel.Size = UDim2.fromOffset(180, 46)
+panel.Position = UDim2.new(0.5, -90, 0.06, 0)
 panel.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 panel.BorderSizePixel = 0
 panel.Active = true
@@ -203,7 +242,7 @@ panel.Draggable = true
 panel.Parent = sg
 
 local btn = Instance.new("TextButton")
-btn.Size = UDim2.new(1, -10, 0, 36)
+btn.Size = UDim2.new(1, -10, 1, -10)
 btn.Position = UDim2.fromOffset(5, 5)
 btn.BackgroundColor3 = Color3.fromRGB(200, 55, 55)
 btn.TextColor3 = Color3.new(1, 1, 1)
@@ -211,16 +250,6 @@ btn.Font = Enum.Font.GothamBold
 btn.TextSize = 14
 btn.Text = "ออโต้กรุ: ปิด"
 btn.Parent = panel
-
-local scanBtn = Instance.new("TextButton")
-scanBtn.Size = UDim2.new(1, -10, 0, 32)
-scanBtn.Position = UDim2.fromOffset(5, 46)
-scanBtn.BackgroundColor3 = Color3.fromRGB(55, 105, 185)
-scanBtn.TextColor3 = Color3.new(1, 1, 1)
-scanBtn.Font = Enum.Font.GothamBold
-scanBtn.TextSize = 12
-scanBtn.Text = "สแกน DigHuntGui"
-scanBtn.Parent = panel
 
 btn.MouseButton1Click:Connect(function()
 	isRunning = not isRunning
@@ -236,6 +265,4 @@ btn.MouseButton1Click:Connect(function()
 	end
 end)
 
-scanBtn.MouseButton1Click:Connect(scanDigHuntChildren)
-
-log("พร้อมใช้งาน กด ออโต้กรุ: เปิด หรือกด สแกน DigHuntGui ตอนเปิดหน้าไขกุญแจ")
+log("พร้อมใช้งาน กดปุ่มเพื่อเปิด/ปิด")
