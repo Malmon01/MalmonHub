@@ -17,11 +17,12 @@ local isRunning = false
 local farmThread = nil
 local lastHitTime = 0
 local triedInBoard = {}
+local fireCellsSeen = {}
 local boardClickCount = 0
-local lastCellIdx = nil
-local priorityQueue = {} -- คิวช่องเร่งด่วนรอบๆ จุดที่เจอคำใบ้ใกล้/อุ่น
-local smartOrder = { 18, 1, 7, 29, 35, 10, 12, 24, 26 }
-local smartPointer = 1
+local plusQueue = {}
+local plusQueuedSet = {}
+local scoutOrder = { 18, 10, 12, 24, 26, 4, 32 }
+local scoutPointer = 1
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
@@ -142,85 +143,95 @@ local function checkAlignmentSameColumn(digGui)
 	return false, nil
 end
 
--- คืนรายการช่องรอบๆ idx ที่ห่าง minDist..maxDist บนกระดาน 7x5 (1..35)
-local function getRingCells(idx, minDist, maxDist)
+-- ตรวจว่าช่อง cellBtn ที่เปิดไปแล้วมีออบเจกต์ลูกโทนไฟ/อุ่น/ร้อน หรือไม่
+local function cellHasFire(cellBtn)
+	if not cellBtn then return false end
+	for _, d in ipairs(cellBtn:GetDescendants()) do
+		if d:IsA("GuiObject") and isActuallyVisible(d) then
+			if d:IsA("TextLabel") then
+				local t = d.Text
+				if t:find("อุ่น", 1, true) or t:find("ร้อน", 1, true) then
+					return true
+				end
+			end
+			-- ตรวจสีโทนส้ม/แดงของไอคอนไฟหรือกรอบสถานะ (เลี่ยงสีน้ำแข็ง/ฟ้า)
+			local col = nil
+			if d:IsA("ImageLabel") or d:IsA("ImageButton") then
+				col = d.ImageColor3
+			elseif d:IsA("Frame") then
+				col = d.BackgroundColor3
+			end
+			if col then
+				local r, g, b = col.R * 255, col.G * 255, col.B * 255
+				if r >= 180 and g >= 55 and g <= 185 and b <= 90 then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- คืนรายการช่องรอบ idx ตามลำดับรูป + : ล่าง -> ซ้าย -> ขวา -> บน
+local function getPlusNeighbors(idx)
 	local r = math.floor((idx - 1) / 7) + 1
 	local c = ((idx - 1) % 7) + 1
-	local exactRing = {}
-	local outerRing = {}
-
-	for nr = 1, 5 do
-		for nc = 1, 7 do
-			local dist = math.max(math.abs(nr - r), math.abs(nc - c))
-			local nIdx = (nr - 1) * 7 + nc
-			if nIdx ~= idx then
-				if dist == minDist then
-					table.insert(exactRing, nIdx)
-				elseif dist > minDist and dist <= maxDist then
-					table.insert(outerRing, nIdx)
-				end
-			end
+	local dirs = {
+		{ dr = 1,  dc = 0, name = "ล่าง" },
+		{ dr = 0,  dc = -1, name = "ซ้าย" },
+		{ dr = 0,  dc = 1,  name = "ขวา" },
+		{ dr = -1, dc = 0, name = "บน" },
+	}
+	local result = {}
+	for _, dir in ipairs(dirs) do
+		local nr = r + dir.dr
+		local nc = c + dir.dc
+		if nr >= 1 and nr <= 5 and nc >= 1 and nc <= 7 then
+			table.insert(result, { idx = (nr - 1) * 7 + nc, dirName = dir.name })
 		end
 	end
-
-	for _, nIdx in ipairs(outerRing) do
-		table.insert(exactRing, nIdx)
-	end
-	return exactRing
+	return result
 end
 
--- อ่านคำใบ้ความร้อนล่าสุดใน DigHuntGui (ละเว้นข้อความอธิบายกติกาหลัก)
-local function detectNearHeat(digGui)
-	for _, d in ipairs(digGui:GetDescendants()) do
-		if d:IsA("TextLabel") and isActuallyVisible(d) then
-			local t = d.Text
-			if #t > 0 and #t <= 80 and not t:find("คำใบ้ความร้อน (ห่างจากพระ)", 1, true) then
-				if t:find("ร้อนจัด", 1, true) then
-					return "HOT"
-				elseif t:find("อุ่น", 1, true) then
-					return "WARM"
-				end
-			end
+local function enqueuePlusAround(idx)
+	for _, item in ipairs(getPlusNeighbors(idx)) do
+		if not triedInBoard[item.idx] and not plusQueuedSet[item.idx] then
+			plusQueuedSet[item.idx] = true
+			table.insert(plusQueue, { idx = item.idx, dirName = item.dirName, center = idx })
 		end
 	end
-	return nil
 end
 
--- อัปเดตคิวเร่งด่วนรอบช่องล่าสุดเมื่อเจอคำใบ้ว่าใกล้/อุ่น
-local function refreshPriorityFromLastCell(digGui)
-	if not lastCellIdx then return end
-	local heat = detectNearHeat(digGui)
-	if heat == "HOT" then
-		priorityQueue = getRingCells(lastCellIdx, 1, 1)
-		log("เจอ ร้อนจัด! ไล่ช่องติดกันรอบ Cell" .. tostring(lastCellIdx))
-	elseif heat == "WARM" then
-		priorityQueue = getRingCells(lastCellIdx, 1, 2)
-		log("เจอ อุ่น! ไล่ช่องรอบๆ Cell" .. tostring(lastCellIdx))
+local function scanFireCells(cells)
+	for idx, btn in pairs(cells) do
+		if triedInBoard[idx] and not fireCellsSeen[idx] and cellHasFire(btn) then
+			fireCellsSeen[idx] = true
+			log("เจอไฟที่ Cell" .. tostring(idx) .. " -> ไล่ ล่าง/ซ้าย/ขวา/บน")
+			enqueuePlusAround(idx)
+		end
 	end
 end
 
-local function pickNextCell(digGui, cells)
+local function pickNextCell(cells)
 	if boardClickCount >= CONFIG.MaxClicksPerBoard then
 		return nil, nil, nil
 	end
 
-	refreshPriorityFromLastCell(digGui)
+	scanFireCells(cells)
 
-	-- 1. หารอบๆ จุดที่เจอคำใบ้ใกล้/อุ่นก่อนเสมอ
-	while #priorityQueue > 0 do
-		local cand = table.remove(priorityQueue, 1)
-		if not triedInBoard[cand] and cells[cand] then
-			return cand, cells[cand], "หารอบจุดใกล้/อุ่น"
+	while #plusQueue > 0 do
+		local entry = table.remove(plusQueue, 1)
+		if not triedInBoard[entry.idx] and cells[entry.idx] then
+			return entry.idx, cells[entry.idx], string.format("+ จาก Cell%d (%s)", entry.center, entry.dirName)
 		end
 	end
 
-	-- 2. ถ้าไม่มีคิวเร่งด่วน ให้จิ้มจุดสำรวจแบบกระจายโซน
-	for offset = 0, #smartOrder - 1 do
-		local posIdx = ((smartPointer - 1 + offset) % #smartOrder) + 1
-		local cellNum = smartOrder[posIdx]
+	for offset = 0, #scoutOrder - 1 do
+		local posIdx = ((scoutPointer - 1 + offset) % #scoutOrder) + 1
+		local cellNum = scoutOrder[posIdx]
 		if not triedInBoard[cellNum] and cells[cellNum] then
-			smartPointer = (posIdx % #smartOrder) + 1
-			return cellNum, cells[cellNum], "สำรวจโซนใหม่"
+			scoutPointer = (posIdx % #scoutOrder) + 1
+			return cellNum, cells[cellNum], "สำรวจจุดหลัก"
 		end
 	end
 
@@ -235,10 +246,11 @@ end
 
 local function resetBoardState()
 	triedInBoard = {}
+	fireCellsSeen = {}
 	boardClickCount = 0
-	lastCellIdx = nil
-	priorityQueue = {}
-	smartPointer = 1
+	plusQueue = {}
+	plusQueuedSet = {}
+	scoutPointer = 1
 end
 
 local function stepSearchMinigame()
@@ -312,11 +324,10 @@ local function stepDigHunt()
 	end
 
 	if count > 0 then
-		local idx, btn, reason = pickNextCell(gui, cells)
+		local idx, btn, reason = pickNextCell(cells)
 		if btn then
 			triedInBoard[idx] = true
 			boardClickCount += 1
-			lastCellIdx = idx
 			log(string.format("จิ้ม Cell%d (%d/%d) [%s]", idx, boardClickCount, CONFIG.MaxClicksPerBoard, tostring(reason)))
 			triggerClick(btn, "Cell" .. tostring(idx))
 			task.wait(CONFIG.CellClickDelay)
