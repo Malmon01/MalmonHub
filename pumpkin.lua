@@ -8,24 +8,26 @@ local FARM_POS = Vector3.new(-519.288574, 4.99802494, 155.247192)
 local FARM_CFRAME = CFrame.new(-519.288574, 4.99802494, 155.247192)
 
 local CONFIG = {
-	LoopDelay = 0.02,
+	LoopDelay = 0.03,
 	HitCooldown = 0.55,
 	ZonePadding = 7,
-	CellClickDelay = 1.05,
+	CellClickDelay = 1.0,
 	MaxClicksPerBoard = 7,
 	KeyHold = 0.035,
-	HoldEDuration = 1.15, -- กด E ค้างให้เต็มวงกลม Prompt เพื่อเข้ามินิเกมอัตโนมัติ
-	ClaimItemWait = 1.0,  -- หลังวาร์ปกลับ รอ 1 วินาทีให้ของเข้าตัว
-	WarpInterval = 0.9,
+	HoldEDuration = 1.15,
+	ClaimItemWait = 1.0,
+	WarpInterval = 0.8,
 	ArriveDistance = 6,
 }
 
 local isRunning = false
-local farmThread = nil
+local runToken = 0
+
 local lastHitTime = 0
 local lastWarpTime = 0
 local lastHoldETime = 0
-local didMinigameInCycle = false
+local lastHeartbeat = 0
+local justFinishedMinigame = false
 
 local triedInBoard = {}
 local cellTag = {}
@@ -41,16 +43,22 @@ local function getCharAndHRP()
 	local char = player.Character
 	if not char or not char.Parent then return nil, nil end
 	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if not hrp or not hrp:IsA("BasePart") then return char, nil end
 	return char, hrp
 end
 
 local function warpToFarmSpot(reason)
 	local char, hrp = getCharAndHRP()
-	if not char or not hrp then return false end
-	if (os.clock() - lastWarpTime) < CONFIG.WarpInterval then return false end
+	if not char or not hrp then
+		log("ไม่พบ Character หรือ HumanoidRootPart")
+		return false
+	end
+	if (os.clock() - lastWarpTime) < CONFIG.WarpInterval then
+		return false
+	end
 
 	lastWarpTime = os.clock()
-	log("วาร์ปไปจุดฟาร์ม (" .. tostring(reason) .. ")")
+	log("วาร์ปไป (" .. tostring(reason) .. ") -> -519.29, 5.00, 155.25")
 
 	pcall(function()
 		local hum = char:FindFirstChildOfClass("Humanoid")
@@ -61,18 +69,27 @@ local function warpToFarmSpot(reason)
 		hrp.Anchored = false
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		char:PivotTo(FARM_CFRAME)
 		hrp.CFrame = FARM_CFRAME
+		char:PivotTo(FARM_CFRAME)
 	end)
 
 	return true
 end
 
-local function triggerHoldE(duration)
-	log(string.format("กด E ค้างอัตโนมัติ (%.2f วิ)", duration))
+local function triggerHoldE(duration, token)
+	if not isRunning or token ~= runToken then return end
+	log(string.format("กด E ค้าง %.2f วิ", duration))
+
 	pcall(function()
 		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-		task.wait(duration)
+	end)
+
+	local t0 = os.clock()
+	while isRunning and token == runToken and (os.clock() - t0) < duration do
+		task.wait(0.05)
+	end
+
+	pcall(function()
 		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
 	end)
 end
@@ -306,235 +323,4 @@ local function pickNearbyCell(digGui, cells)
 		local bestAway = nil
 		local bestVal = -math.huge
 		for idx, btn in pairs(cells) do
-			if not triedInBoard[idx] then
-				local dLast = gridDist(idx, lastCellIdx)
-				local coldCount = 0
-				for cIdx, tag in pairs(cellTag) do
-					if tag == "COLD" and gridDist(idx, cIdx) == 1 then
-						coldCount += 1
-					end
-				end
-				local distScore = (dLast == 2 or dLast == 3) and 2.0 or (dLast == 1 and 0.5 or -1.0)
-				local val = distScore - (coldCount * 1.2)
-				if val > bestVal then
-					bestVal = val
-					bestAway = { idx = idx, btn = btn, dLast = dLast }
-				end
-			end
-		end
-		if bestAway then
-			return bestAway.idx, bestAway.btn, string.format("ขยับหนีน้ำแข็ง Cell%d (ระยะ %d)", lastCellIdx, bestAway.dLast)
-		end
-	end
-
-	local nearest = findNearestUnvisited(cells, lastCellIdx, true)
-	if nearest then
-		return nearest.idx, nearest.btn, string.format("ไล่ใกล้ Cell%d (ระยะ %d)", lastCellIdx or 0, nearest.dist)
-	end
-
-	return nil, nil, nil
-end
-
-local function resetBoardState()
-	triedInBoard = {}
-	cellTag = {}
-	boardClickCount = 0
-	lastCellIdx = nil
-	anchorWarmIdx = nil
-end
-
-local function hasVisibleCellButton(gui)
-	for _, d in ipairs(gui:GetDescendants()) do
-		if d:IsA("GuiButton") and isActuallyVisible(d) and d.Name:match("^Cell%d+$") then
-			return true
-		end
-	end
-	return false
-end
-
-local function stepSearchMinigame()
-	local gui = playerGui:FindFirstChild("SearchMinigameGui")
-	if not gui or not gui.Enabled then return false end
-
-	for _, d in ipairs(gui:GetDescendants()) do
-		if d:IsA("GuiButton") and isActuallyVisible(d) then
-			local txt = (d:IsA("TextButton") and d.Text) or ""
-			if d.Name == "Dig" or txt:find("ขุด", 1, true) then
-				triggerClick(d, "ขุด!")
-				task.wait(0.6)
-				return true
-			end
-		end
-	end
-	return false
-end
-
-local function stepDigHunt()
-	local gui = playerGui:FindFirstChild("DigHuntGui")
-	if not gui or not gui.Enabled then
-		resetBoardState()
-		return false
-	end
-
-	local pryBtn = findActivePryButton(gui)
-	if pryBtn then
-		if (os.clock() - lastHitTime) >= CONFIG.HitCooldown then
-			local hit, detail = checkAlignmentSameColumn(gui)
-			if hit then
-				lastHitTime = os.clock()
-				log("ตรงโซน! " .. tostring(detail))
-				triggerPryAction(pryBtn)
-			end
-		end
-		return true
-	end
-
-	for _, d in ipairs(gui:GetDescendants()) do
-		if d:IsA("GuiButton") and isActuallyVisible(d) then
-			local txt = (d:IsA("TextButton") and d.Text) or ""
-			if txt:find("เริ่มขุด", 1, true) then
-				resetBoardState()
-				triggerClick(d, "เริ่มขุด")
-				task.wait(0.5)
-				return true
-			elseif txt:find("ขุดต่อ", 1, true) then
-				resetBoardState()
-				triggerClick(d, "ขุดต่อ!")
-				task.wait(0.5)
-				return true
-			elseif txt:find("ตกลง", 1, true) or txt:find("เข้าใจแล้ว", 1, true) then
-				triggerClick(d, txt)
-				didMinigameInCycle = true
-				task.wait(0.25)
-				return true
-			end
-		end
-	end
-
-	local cells = {}
-	local count = 0
-	for _, d in ipairs(gui:GetDescendants()) do
-		if d:IsA("GuiButton") and isActuallyVisible(d) then
-			local num = tonumber(d.Name:match("^Cell(%d+)$"))
-			if num then
-				cells[num] = d
-				count += 1
-			end
-		end
-	end
-
-	if count > 0 then
-		local idx, btn, reason = pickNearbyCell(gui, cells)
-		if btn then
-			triedInBoard[idx] = true
-			boardClickCount += 1
-			lastCellIdx = idx
-			log(string.format("จิ้ม Cell%d (%d/%d) [%s]", idx, boardClickCount, CONFIG.MaxClicksPerBoard, tostring(reason)))
-			triggerClick(btn, "Cell" .. tostring(idx))
-			task.wait(CONFIG.CellClickDelay)
-			return true
-		else
-			didMinigameInCycle = true
-			task.wait(0.25)
-			return true
-		end
-	end
-
-	return false
-end
-
-local function isAnyMinigameActive()
-	local searchGui = playerGui:FindFirstChild("SearchMinigameGui")
-	if searchGui and searchGui.Enabled then
-		return true
-	end
-	local digGui = playerGui:FindFirstChild("DigHuntGui")
-	if digGui and digGui.Enabled then
-		if findActivePryButton(digGui) or hasVisibleCellButton(digGui) then
-			return true
-		end
-	end
-	return false
-end
-
-local function runLoop()
-	log("เริ่มทำงานโหมดออโต้ทั้งหมด (วาร์ป -> กด E ค้างเอง -> จบ 2 มินิเกม -> วาร์ปกลับรอ 1 วิ -> วนต่อ)")
-	didMinigameInCycle = false
-
-	while isRunning do
-		local activeMinigame = isAnyMinigameActive()
-
-		if activeMinigame then
-			didMinigameInCycle = true
-			stepDigHunt()
-			stepSearchMinigame()
-		else
-			local _, hrp = getCharAndHRP()
-			if hrp then
-				if didMinigameInCycle then
-					didMinigameInCycle = false
-					warpToFarmSpot("จบมินิเกม -> วาร์ปกลับรับของ")
-					log("รอ " .. tostring(CONFIG.ClaimItemWait) .. " วิ ให้ของเข้าตัว...")
-					task.wait(CONFIG.ClaimItemWait)
-				elseif (hrp.Position - FARM_POS).Magnitude > CONFIG.ArriveDistance then
-					warpToFarmSpot("ไปจุดฟาร์ม")
-					task.wait(0.2)
-				end
-
-				if isRunning and not isAnyMinigameActive() and (os.clock() - lastHoldETime) >= 1.35 then
-					lastHoldETime = os.clock()
-					triggerHoldE(CONFIG.HoldEDuration)
-				end
-			else
-				task.wait(0.3)
-			end
-		end
-
-		task.wait(CONFIG.LoopDelay)
-	end
-	log("หยุดทำงาน")
-end
-
-local old = playerGui:FindFirstChild("GrubBotGui")
-if old then old:Destroy() end
-
-local sg = Instance.new("ScreenGui")
-sg.Name = "GrubBotGui"
-sg.ResetOnSpawn = false
-sg.DisplayOrder = 999999
-sg.Parent = playerGui
-
-local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(180, 46)
-panel.Position = UDim2.new(0.5, -90, 0.06, 0)
-panel.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
-panel.BorderSizePixel = 0
-panel.Active = true
-panel.Draggable = true
-panel.Parent = sg
-
-local btn = Instance.new("TextButton")
-btn.Size = UDim2.new(1, -10, 1, -10)
-btn.Position = UDim2.fromOffset(5, 5)
-btn.BackgroundColor3 = Color3.fromRGB(200, 55, 55)
-btn.TextColor3 = Color3.new(1, 1, 1)
-btn.Font = Enum.Font.GothamBold
-btn.TextSize = 14
-btn.Text = "ออโต้กรุ: ปิด"
-btn.Parent = panel
-
-btn.MouseButton1Click:Connect(function()
-	isRunning = not isRunning
-	if isRunning then
-		btn.Text = "ออโต้กรุ: เปิด"
-		btn.BackgroundColor3 = Color3.fromRGB(45, 170, 90)
-		if not farmThread or coroutine.status(farmThread) == "dead" then
-			farmThread = task.spawn(runLoop)
-		end
-	else
-		btn.Text = "ออโต้กรุ: ปิด"
-		btn.BackgroundColor3 = Color3.fromRGB(200, 55, 55)
-	end
-end)
-
-log("พร้อมใช้งาน กดปุ่มเพื่อเปิด/ปิด")
+			if not triedInBoard
