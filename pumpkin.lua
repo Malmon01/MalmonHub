@@ -5,26 +5,27 @@ local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
 local FARM_POS = Vector3.new(-519.288574, 4.99802494, 155.247192)
-local FARM_CFRAME = CFrame.lookAt(FARM_POS, FARM_POS + Vector3.new(0, 0, -1))
+local FARM_CFRAME = CFrame.new(-519.288574, 4.99802494, 155.247192)
 
 local CONFIG = {
-	LoopDelay = 0.02,
+	LoopDelay = 0.03,
 	HitCooldown = 0.55,
 	ZonePadding = 7,
 	CellClickDelay = 1.05,
 	MaxClicksPerBoard = 7,
 	KeyHold = 0.035,
-	HoldEDuration = 0.85, -- กด E ค้างเพื่อเข้ามินิเกม
-	ClaimItemWait = 1.0,  -- หลังวาร์ปกลับ รอ 1 วินาทีให้ของเข้าตัวก่อนเริ่มรอบใหม่
-	WarpRetryDelay = 0.9,
-	ArriveDistance = 8,
+	HoldEDuration = 0.9,
+	ClaimItemWait = 1.0,
+	WarpInterval = 1.2,
+	ArriveDistance = 6,
 }
 
 local isRunning = false
 local farmThread = nil
 local lastHitTime = 0
-local lastWarpAttempt = 0
-local lastHoldEAttempt = 0
+local lastWarpTime = 0
+local lastHoldETime = 0
+local lastStatusLog = 0
 local didMinigameInCycle = false
 
 local triedInBoard = {}
@@ -44,33 +45,31 @@ local function getCharAndHRP()
 	return char, hrp
 end
 
-local function isNearFarmSpot(hrp)
-	if not hrp then return false end
-	return (hrp.Position - FARM_POS).Magnitude <= CONFIG.ArriveDistance
-end
-
 local function warpToFarmSpot(reason)
 	local char, hrp = getCharAndHRP()
 	if not char or not hrp then return false end
-	if (os.clock() - lastWarpAttempt) < CONFIG.WarpRetryDelay then return false end
+	if (os.clock() - lastWarpTime) < CONFIG.WarpInterval then return false end
 
-	lastWarpAttempt = os.clock()
-	log("วาร์ปไปพิกัด (" .. tostring(reason) .. ")")
+	lastWarpTime = os.clock()
+	log(string.format("วาร์ปไปพิกัด (%s) | ก่อนวาร์ป: %.1f, %.1f, %.1f", tostring(reason), hrp.Position.X, hrp.Position.Y, hrp.Position.Z))
 
 	pcall(function()
 		local hum = char:FindFirstChildOfClass("Humanoid")
 		if hum and hum.Sit then
 			hum.Sit = false
-			task.wait(0.05)
-		end
-		if hrp.Anchored then
-			hrp.Anchored = false
 		end
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		char:PivotTo(FARM_CFRAME)
 		hrp.CFrame = FARM_CFRAME
+		char:PivotTo(FARM_CFRAME)
 	end)
+
+	task.wait(0.15)
+	local _, newHrp = getCharAndHRP()
+	if newHrp then
+		local dist = (newHrp.Position - FARM_POS).Magnitude
+		log(string.format("หลังวาร์ป: %.1f, %.1f, %.1f (ห่างจุดเป้า %.1f)", newHrp.Position.X, newHrp.Position.Y, newHrp.Position.Z, dist))
+	end
 
 	return true
 end
@@ -478,22 +477,22 @@ local function runLoop()
 		else
 			local _, hrp = getCharAndHRP()
 			if hrp then
-				-- หากเพิ่งเล่นจบมินิเกม ให้วาร์ปกลับพิกัดทันทีแล้วรอ 1 วิให้ของเข้าตัว
 				if didMinigameInCycle then
 					didMinigameInCycle = false
 					warpToFarmSpot("จบมินิเกม -> กลับรับของ")
 					log("รอ " .. tostring(CONFIG.ClaimItemWait) .. " วิ ให้ของเข้าตัว...")
 					task.wait(CONFIG.ClaimItemWait)
-				elseif not isNearFarmSpot(hrp) then
+				elseif (hrp.Position - FARM_POS).Magnitude > CONFIG.ArriveDistance then
 					warpToFarmSpot("ไปจุดฟาร์ม")
-					task.wait(0.25)
 				end
 
-				-- กด E ค้างเพื่อเข้ามินิเกมรอบถัดไป
-				if isRunning and not isAnyMinigameActive() and (os.clock() - lastHoldEAttempt) >= 1.2 then
-					lastHoldEAttempt = os.clock()
+				if isRunning and not isAnyMinigameActive() and (os.clock() - lastHoldETime) >= 1.3 then
+					lastHoldETime = os.clock()
 					holdKeyE(CONFIG.HoldEDuration)
-					task.wait(0.35)
+				elseif (os.clock() - lastStatusLog) >= 2.5 then
+					lastStatusLog = os.clock()
+					local dist = (hrp.Position - FARM_POS).Magnitude
+					log(string.format("กำลังรอเข้ามินิเกม | ตำแหน่ง: %.1f, %.1f, %.1f | ห่างจุดเป้า: %.1f", hrp.Position.X, hrp.Position.Y, hrp.Position.Z, dist))
 				end
 			else
 				task.wait(0.3)
