@@ -5,7 +5,9 @@ local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
 local CONFIG = {
-	LoopDelay = 0.25,
+	LoopDelay = 0.3,
+	LockPickDelay = 0.85, -- ปรับเพิ่มได้ถ้ายังรัวเร็วไป (เช่น 0.9 - 1.2)
+	CellClickDelay = 0.45,
 	KeyHold = 0.04,
 }
 
@@ -51,8 +53,6 @@ local function triggerClick(btn, label)
 	pcall(function()
 		if typeof(firesignal) == "function" then
 			firesignal(btn.MouseButton1Click)
-			firesignal(btn.MouseButton1Down)
-			firesignal(btn.MouseButton1Up)
 			firesignal(btn.Activated)
 		end
 	end)
@@ -66,6 +66,17 @@ local function triggerClick(btn, label)
 	return true
 end
 
+local function hasLockPickActive(gui)
+	for _, d in ipairs(gui:GetDescendants()) do
+		if d:IsA("GuiButton") and isActuallyVisible(d) and d:IsA("TextButton") then
+			if d.Text:find("ดันสลัก", 1, true) then
+				return d
+			end
+		end
+	end
+	return nil
+end
+
 local function stepSearchMinigame()
 	local gui = playerGui:FindFirstChild("SearchMinigameGui")
 	if not gui or not gui.Enabled then return false end
@@ -76,6 +87,7 @@ local function stepSearchMinigame()
 			if d.Name == "Dig" or txt:find("ขุด", 1, true) then
 				triggerClick(d, "ขุด!")
 				pressKey(Enum.KeyCode.F, "F")
+				task.wait(0.6)
 				return true
 			end
 		end
@@ -87,28 +99,36 @@ local function stepDigHunt()
 	local gui = playerGui:FindFirstChild("DigHuntGui")
 	if not gui or not gui.Enabled then return false end
 
-	-- 1. ปุ่มหลักใน DigHuntGui
+	-- 1. ถ้าอยู่ในหน้าไขกุญแจ ให้กดแบบเว้นจังหวะตาม LockPickDelay
+	local pryBtn = hasLockPickActive(gui)
+	if pryBtn then
+		triggerClick(pryBtn, "ดันสลัก!")
+		pressKey(Enum.KeyCode.Space, "Space")
+		task.wait(CONFIG.LockPickDelay)
+		return true
+	end
+
+	-- 2. ปุ่มดำเนินการต่อ / เริ่มขุด / ปิดหน้าต่าง (กดครั้งเดียวแล้วรอ)
 	for _, d in ipairs(gui:GetDescendants()) do
 		if d:IsA("GuiButton") and isActuallyVisible(d) then
 			local txt = (d:IsA("TextButton") and d.Text) or ""
-			if txt:find("ดันสลัก", 1, true) then
-				triggerClick(d, "ดันสลัก!")
-				pressKey(Enum.KeyCode.Space, "Space")
-				return true
-			elseif txt:find("เริ่มขุด", 1, true) then
+			if txt:find("เริ่มขุด", 1, true) then
 				triggerClick(d, "เริ่มขุด")
+				task.wait(0.6)
 				return true
 			elseif txt:find("ขุดต่อ", 1, true) then
 				triggerClick(d, "ขุดต่อ!")
+				task.wait(0.6)
 				return true
 			elseif txt:find("เข้าใจแล้ว", 1, true) or txt:find("ตกลง", 1, true) then
 				triggerClick(d, txt)
+				task.wait(0.6)
 				return true
 			end
 		end
 	end
 
-	-- 2. ช่องกระดาน Cell1 - Cell35
+	-- 3. ช่องกระดาน Cell1 - Cell35 (กดเว้นระยะไม่ให้รัวเกินไป)
 	local foundCells = {}
 	for _, d in ipairs(gui:GetDescendants()) do
 		if d:IsA("GuiButton") and isActuallyVisible(d) then
@@ -121,9 +141,9 @@ local function stepDigHunt()
 
 	if #foundCells > 0 then
 		table.sort(foundCells, function(a, b) return a.idx < b.idx end)
-		-- เลือกช่องแรกที่มองเห็นได้ในรอบนั้น
 		local pick = foundCells[1]
 		triggerClick(pick.btn, "Cell" .. tostring(pick.idx))
+		task.wait(CONFIG.CellClickDelay)
 		return true
 	end
 
@@ -131,7 +151,7 @@ local function stepDigHunt()
 end
 
 local function runLoop()
-	log("เริ่มทำงาน")
+	log("เริ่มทำงาน (หน่วงไขกุญแจ: " .. tostring(CONFIG.LockPickDelay) .. " วิ)")
 	local lastIdleLog = 0
 	while isRunning do
 		local acted = stepDigHunt() or stepSearchMinigame()
