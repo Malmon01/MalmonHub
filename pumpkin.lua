@@ -24,16 +24,28 @@ local function getRootPart()
 end
 
 local function getSpotCFrame(spot)
-	if spot:IsA("BasePart") then
-		return spot.CFrame
-	elseif spot:IsA("Model") then
-		local ok, cf = pcall(function() return spot:GetPivot() end)
-		if ok and cf then return cf end
+	local okPivot, cfPivot = pcall(function()
+		if typeof(spot.GetPivot) == "function" then
+			return spot:GetPivot()
+		end
+	end)
+	if okPivot and typeof(cfPivot) == "CFrame" then
+		return cfPivot
 	end
-	local part = spot:FindFirstChildWhichIsA("BasePart", true)
-	if part then return part.CFrame end
-	local ok, cf = pcall(function() return spot:GetPivot() end)
-	return ok and cf or nil
+
+	local part = spot:IsA("BasePart") and spot or spot:FindFirstChildWhichIsA("BasePart", true)
+	if part then
+		return part.CFrame
+	end
+
+	local okPos, pos = pcall(function()
+		return spot.Position or spot.WorldPosition
+	end)
+	if okPos and typeof(pos) == "Vector3" then
+		return CFrame.new(pos)
+	end
+
+	return nil
 end
 
 local function clickGui(guiObj)
@@ -93,6 +105,7 @@ local function solveLockbox()
 	log("เข้าด่าน 1 (LockboxGui)")
 	local t0 = os.clock()
 	while isRunning and root.Visible and (os.clock() - t0) < CONFIG.MaxWaitPerStage do
+		clickTextButton({ "เข้าใจแล้ว" })
 		if clickTextButton({ "ลุยต่อ", "ตกลง", "ออกจาก" }) then break end
 		clickTextButton({ "ดันสลัก" })
 		task.wait(0.22)
@@ -117,7 +130,6 @@ local function getDigTiles()
 		end
 	end
 
-	-- หากพบกลุ่มออบเจกต์ที่มีจำนวนใกล้เคียงตาราง 35 ช่อง (เช่น 25-40 ช่อง) ให้เลือกกลุ่มนั้น
 	local bestKey, bestCount = nil, 0
 	for k, cnt in pairs(sizeBuckets) do
 		if cnt >= 20 and cnt <= 45 and cnt > bestCount then
@@ -135,7 +147,6 @@ local function getDigTiles()
 			end
 		end
 	else
-		-- สำรอง: กรองเฉพาะปุ่ม
 		for _, obj in ipairs(candidates) do
 			if obj:IsA("GuiButton") then
 				table.insert(tiles, obj)
@@ -169,7 +180,8 @@ local function solveDigHunt()
 	log("เข้าด่าน 2 (DigHuntGui)")
 	local t0 = os.clock()
 	while isRunning and (os.clock() - t0) < CONFIG.MaxWaitPerStage do
-		if clickTextButton({ "ตกลง", "เข้าใจแล้ว" }) then
+		clickTextButton({ "เข้าใจแล้ว" })
+		if clickTextButton({ "ตกลง" }) then
 			log("จบด่าน 2 สำเร็จ")
 			return true
 		end
@@ -196,10 +208,12 @@ end
 
 local function visitSpot(spot, idx)
 	if not isRunning then return end
+	clickTextButton({ "เข้าใจแล้ว" })
+
 	local hrp = getRootPart()
 	local cf = getSpotCFrame(spot)
 	if not cf then
-		log("จุดที่ " .. idx .. " หาตำแหน่งไม่ได้")
+		log("จุดที่ " .. idx .. " (" .. spot.ClassName .. ") หาตำแหน่งไม่ได้")
 		return
 	end
 
@@ -227,7 +241,7 @@ end
 local function mainLoop()
 	log("เริ่มลูปทำงาน")
 	while isRunning do
-		clickTextButton({ "ลุยต่อ", "เริ่มลุย", "ตกลง", "เข้าใจแล้ว", "ออกจาก" })
+		clickTextButton({ "เข้าใจแล้ว", "ลุยต่อ", "เริ่มลุย", "ตกลง", "ออกจาก" })
 
 		local spots = workspace:FindFirstChild("JungleSpots")
 		if not spots then
