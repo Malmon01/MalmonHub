@@ -1,186 +1,190 @@
--- Services
 local Players = game:GetService("Players")
-local Workspace = game:GetService("Workspace")
-local TweenService = game:GetService("TweenService")
-local VirtualUser = game:GetService("VirtualUser")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
--- สร้าง ScreenGui และ UI เปิด/ปิด
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "PumpkinFarmGui"
-screenGui.ResetOnSpawn = false
-screenGui.Parent = playerGui
+local CONFIG = {
+	WarpDelay = 0.45,
+	ClickDelay = 0.14,
+	MaxWaitPerStage = 45,
+}
 
-local toggleButton = Instance.new("TextButton")
-toggleButton.Name = "ToggleButton"
-toggleButton.Size = UDim2.new(0, 160, 0, 50)
-toggleButton.Position = UDim2.new(0.5, -80, 0.1, 0)
-toggleButton.BackgroundColor3 = Color3.fromRGB(200, 50, 50) -- สีแดง (ปิดอยู่)
-toggleButton.Text = "Pumpkin Farm: OFF"
-toggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-toggleButton.TextSize = 16
-toggleButton.Font = Enum.Font.SourceSansBold
-toggleButton.Parent = screenGui
+local function getRootPart()
+	local char = player.Character or player.CharacterAdded:Wait()
+	return char:WaitForChild("HumanoidRootPart")
+end
 
-local uiCorner = Instance.new("UICorner")
-uiCorner.CornerRadius = UDim.new(0, 8)
-uiCorner.Parent = toggleButton
+local function clickGuiCenter(guiObj)
+	if not guiObj or not guiObj:IsA("GuiObject") then return false end
+	local pos = guiObj.AbsolutePosition
+	local size = guiObj.AbsoluteSize
+	if size.X <= 0 or size.Y <= 0 then return false end
 
--- สถานะการทำงาน
-local isRunning = false
-local currentTween = nil
+	local x = pos.X + (size.X * 0.5)
+	local y = pos.Y + (size.Y * 0.5)
+	VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+	task.wait(0.04)
+	VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+	return true
+end
 
--- ฟังก์ชันบังคับถือค้อน
-local function equipHammer()
-	local character = player.Character
-	local backpack = player:FindFirstChild("Backpack")
-	if character and backpack then
-		local currentTool = character:FindFirstChildOfClass("Tool")
-		if not currentTool then
-			local tool = backpack:FindFirstChildOfClass("Tool")
-			if tool then
-				character.Humanoid:EquipTool(tool)
+local function pressSpace()
+	VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+	task.wait(0.05)
+	VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+end
+
+-- เช็กและกดปุ่ม "ตกลง" ใน SianModalUI เมื่อได้ของ
+local function handleRewardModal()
+	local modalGui = playerGui:FindFirstChild("SianModalUI")
+	local root = modalGui and modalGui:FindFirstChild("Root")
+	if not root or not root.Visible then return false end
+
+	for _, desc in ipairs(root:GetDescendants()) do
+		if desc:IsA("GuiButton") and desc.Visible then
+			local textChild = desc:FindFirstChildWhichIsA("TextLabel", true)
+			local labelText = (desc:IsA("TextButton") and desc.Text) or (textChild and textChild.Text) or ""
+			if labelText:find("ตกลง") or desc.Name == "Button" then
+				clickGuiCenter(desc)
+				task.wait(0.35)
+				return true
 			end
 		end
 	end
+	return false
 end
 
--- ฟังก์ชันเคลื่อนที่แบบ Smooth (Tween) ไปหาเป้าหมาย
-local function tweenToTarget(humanoidRootPart, targetCFrame, duration)
-	if currentTween then
-		currentTween:Cancel()
-	end
-	
-	local tweenInfo = TweenInfo.new(
-		duration,
-		Enum.EasingStyle.Linear,
-		Enum.EasingDirection.Out
-	)
-	
-	currentTween = TweenService:Create(humanoidRootPart, tweenInfo, {CFrame = targetCFrame})
-	currentTween:Play()
-	currentTween.Completed:Wait()
-end
+-- มินิเกมขั้นที่ 1: LockboxGui
+local function solveLockbox()
+	local lockGui = playerGui:FindFirstChild("LockboxGui")
+	local root = lockGui and lockGui:FindFirstChild("Root")
+	if not root then return end
 
--- ฟังก์ชันโจมตีอัตโนมัติ
-local function attackPumpkin(targetPart)
-	local character = player.Character
-	if not character then return end
-	
-	local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
-	if humanoidRootPart and targetPart then
-		-- ล็อกหน้าให้หันมองฟักทองเสมอขณะตี
-		humanoidRootPart.CFrame = CFrame.new(humanoidRootPart.Position, targetPart.Position)
-	end
-	
-	-- ใช้ Tool:Activate() เพื่อตี
-	local tool = character:FindFirstChildOfClass("Tool")
-	if tool then
-		pcall(function()
-			tool:Activate()
-		end)
-	end
-	
-	-- จำลองคลิกซ้าย
-	pcall(function()
-		VirtualUser:Button1Down(Vector2.new(400, 300))
+	local startTime = os.clock()
+	while root.Visible and (os.clock() - startTime) < CONFIG.MaxWaitPerStage do
+		if handleRewardModal() then break end
+
+		-- ค้นหาแถบโซนและขีดที่กำลังเคลื่อนที่ภายใน LockboxGui.Root
+		local zoneObj, markerObj
+		for _, obj in ipairs(root:GetDescendants()) do
+			if obj:IsA("GuiObject") and obj.Visible then
+				local n = obj.Name:lower()
+				if not markerObj and (n:find("marker") or n:find("pin") or n:find("needle") or n:find("bar") or n:find("line")) then
+					markerObj = obj
+				elseif not zoneObj and (n:find("zone") or n:find("gold") or n:find("target") or n:find("sweet")) then
+					zoneObj = obj
+				end
+			end
+		end
+
+		if markerObj and zoneObj then
+			local mCenter = markerObj.AbsolutePosition.X + (markerObj.AbsoluteSize.X * 0.5)
+			local zLeft = zoneObj.AbsolutePosition.X
+			local zRight = zLeft + zoneObj.AbsoluteSize.X
+
+			-- รองรับทั้งแนวนอนและแนวตั้ง
+			local mCenterY = markerObj.AbsolutePosition.Y + (markerObj.AbsoluteSize.Y * 0.5)
+			local zTop = zoneObj.AbsolutePosition.Y
+			local zBot = zTop + zoneObj.AbsoluteSize.Y
+
+			if (mCenter >= zLeft and mCenter <= zRight) or (mCenterY >= zTop and mCenterY <= zBot) then
+				pressSpace()
+				task.wait(0.25)
+			end
+		end
 		task.wait(0.02)
-		VirtualUser:Button1Up(Vector2.new(400, 300))
-	end)
+	end
 end
 
--- ฟังก์ชันหลักในการฟาร์มแบบออโต้ต่อเนื่อง
-local function startFarming()
-	task.spawn(function()
-		while isRunning do
-			local character = player.Character
-			local humanoidRootPart = character and character:FindFirstChild("HumanoidRootPart")
-			local humanoid = character and character:FindFirstChild("Humanoid")
-			
-			local eventFolder = Workspace:FindFirstChild("Event")
-			local pumpkinsFolder = eventFolder and eventFolder:FindFirstChild("Pumpkins")
-			
-			if humanoidRootPart and humanoid and pumpkinsFolder then
-				pcall(function()
-					humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-					humanoid:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
-				end)
-				
-				equipHammer()
-				
-				local pumpkins = pumpkinsFolder:GetChildren()
-				local foundTarget = false
-				
-				-- วนลูปเช็คฟักทองทีละลูกในโฟลเดอร์
-				for _, pumpkin in ipairs(pumpkins) do
-					if not isRunning then break end
-					
-					-- เช็คว่าฟักทองลูกนั้นยังมีตัวตนอยู่จริงไหม (ไม่ได้ถูกทำลายไปแล้ว)
-					if pumpkin and pumpkin.Parent == pumpkinsFolder then
-						local targetPart = nil
-						if pumpkin:IsA("BasePart") then
-							targetPart = pumpkin
-						elseif pumpkin:IsA("Model") then
-							targetPart = pumpkin.PrimaryPart or pumpkin:FindFirstChildWhichIsA("BasePart")
-						end
-						
-						if targetPart then
-							foundTarget = true
-							
-							-- คำนวณตำแหน่งยืนด้านหน้าฟักทอง
-							local destCFrame = targetPart.CFrame * CFrame.new(0, 3, -6)
-							
-							-- พุ่งตัวไปหาฟักทองลูกนี้แบบสมูท
-							tweenToTarget(humanoidRootPart, destCFrame, 0.15)
-							task.wait(0.05)
-							
-							-- ตัวแปรจับเวลา Timeout ป้องกันกรณีฟักทองค้าง (4 วินาที)
-							local attackStartTime = tick()
-							
-							-- ตีรัวๆ อัตโนมัติจนกว่าฟักทองลูกนี้จะถูกทำลาย (หายไปจากโฟลเดอร์)
-							while isRunning and pumpkin.Parent == pumpkinsFolder and (tick() - attackStartTime < 4) do
-								equipHammer()
-								attackPumpkin(targetPart)
-								task.wait(0.15) -- ความเร็วในการตีรัว (ปรับค่าน้อยลงจะตีเร็วขึ้น)
-							end
-							
-							task.wait(0.05)
-						end
-					end
-				end
-				
-				-- ถ้ากวาดฟักทองหมดทุกอันในโฟลเดอร์แล้ว ให้รอสักครู่แล้วสแกนหาใหม่ทันที
-				if not foundTarget then
-					task.wait(0.5)
-				end
-			else
-				task.wait(1)
+-- ดึงรายการช่องดิน (35 ช่อง) จาก DigHuntGui
+local function getDigTiles()
+	local digGui = playerGui:FindFirstChild("DigHuntGui")
+	local root = digGui and digGui:FindFirstChild("Root")
+	if not root or not root.Visible then return {} end
+
+	local tiles = {}
+	for _, obj in ipairs(root:GetDescendants()) do
+		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Visible and obj.Active then
+			-- กรองเอาเฉพาะปุ่มขนาดใกล้เคียงช่องตาราง (ไม่เอาปุ่มปิด X หรือปุ่มปักธง)
+			local sz = obj.AbsoluteSize
+			if sz.X >= 35 and sz.X <= 160 and sz.Y >= 35 and sz.Y <= 160 then
+				table.insert(tiles, obj)
 			end
-			
-			task.wait(0.05)
-		end
-		
-		if currentTween then
-			currentTween:Cancel()
-		end
-	end)
-end
-
--- ปุ่มเปิด/ปิด ระบบ
-toggleButton.MouseButton1Click:Connect(function()
-	isRunning = not isRunning
-	
-	if isRunning then
-		toggleButton.Text = "Pumpkin Farm: ON"
-		toggleButton.BackgroundColor3 = Color3.fromRGB(50, 200, 50)
-		startFarming()
-	else
-		toggleButton.Text = "Pumpkin Farm: OFF"
-		toggleButton.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
-		if currentTween then
-			currentTween:Cancel()
 		end
 	end
-end)
+
+	-- เรียงจากบนลงล่าง ซ้ายไปขวา
+	table.sort(tiles, function(a, b)
+		if math.abs(a.AbsolutePosition.Y - b.AbsolutePosition.Y) > 10 then
+			return a.AbsolutePosition.Y < b.AbsolutePosition.Y
+		end
+		return a.AbsolutePosition.X < b.AbsolutePosition.X
+	end)
+	return tiles
+end
+
+-- มินิเกมขั้นที่ 2: DigHuntGui ไล่จิ้มจนได้ของ
+local function solveDigHunt()
+	local digGui = playerGui:FindFirstChild("DigHuntGui")
+	local root = digGui and digGui:FindFirstChild("Root")
+	if not root then return end
+
+	local startTime = os.clock()
+	while root.Visible and (os.clock() - startTime) < CONFIG.MaxWaitPerStage do
+		if handleRewardModal() then
+			return true
+		end
+
+		local tiles = getDigTiles()
+		for _, tile in ipairs(tiles) do
+			if not root.Visible or handleRewardModal() then
+				return true
+			end
+			if tile.Parent and tile.Visible and tile.Active then
+				clickGuiCenter(tile)
+				task.wait(CONFIG.ClickDelay)
+			end
+		end
+		task.wait(0.15)
+	end
+
+	return handleRewardModal()
+end
+
+-- วาร์ปไปจุดขุดและเล่นมินิเกมจนได้ของ
+local function farmSpot(spot)
+	local hrp = getRootPart()
+	local targetPart = spot:IsA("BasePart") and spot or spot:FindFirstChildWhichIsA("BasePart", true)
+	if not targetPart then return end
+
+	hrp.CFrame = targetPart.CFrame * CFrame.new(0, 3, -3)
+	task.wait(CONFIG.WarpDelay)
+
+	local prompt = spot:FindFirstChildWhichIsA("ProximityPrompt", true)
+	if prompt then
+		fireproximityprompt(prompt)
+	end
+
+	task.wait(0.6)
+	solveLockbox()
+	task.wait(0.4)
+	solveDigHunt()
+end
+
+local function startAutoFarm()
+	local spotsFolder = workspace:FindFirstChild("JungleSpots")
+	if not spotsFolder then
+		warn("ไม่พบ Workspace.JungleSpots")
+		return
+	end
+
+	for _, spot in ipairs(spotsFolder:GetChildren()) do
+		if spot.Parent then
+			farmSpot(spot)
+			task.wait(0.5)
+		end
+	end
+end
+
+-- startAutoFarm() -- เรียกใช้งานเมื่อพร้อมทดสอบ
