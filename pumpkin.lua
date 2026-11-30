@@ -17,12 +17,10 @@ local isRunning = false
 local farmThread = nil
 local lastHitTime = 0
 local triedInBoard = {}
-local fireCellsSeen = {}
+local cellState = {} -- [idx] = "WARM" | "COLD" | "OTHER"
 local boardClickCount = 0
-local plusQueue = {}
-local plusQueuedSet = {}
-local scoutOrder = { 18, 10, 12, 24, 26, 4, 32 }
-local scoutPointer = 1
+local initialScouts = { 18, 12, 24, 8, 28, 15, 21 }
+local scoutIndex = 1
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
@@ -143,102 +141,138 @@ local function checkAlignmentSameColumn(digGui)
 	return false, nil
 end
 
--- ตรวจว่าช่องที่เปิดไปแล้วมีสี/ข้อความ/ไอคอนโทนไฟ (ส้ม/แดง/อุ่น/ร้อน) หรือไม่
-local function cellHasFire(cellBtn)
-	if not cellBtn then return false end
+-- อ่านสถานะของช่องที่เปิดไปแล้ว: สีส้ม/แดง = WARM, สีฟ้า/น้ำแข็ง = COLD
+local function classifyOpenedCell(cellBtn)
+	if not cellBtn then return "OTHER" end
 	for _, d in ipairs(cellBtn:GetDescendants()) do
 		if d:IsA("GuiObject") and isActuallyVisible(d) then
 			if d:IsA("TextLabel") then
 				local t = d.Text
-				if t:find("อุ่น", 1, true) or t:find("ร้อน", 1, true) then
-					return true
+				if t:find("ร้อน", 1, true) or t:find("อุ่น", 1, true) then
+					return "WARM"
+				elseif t:find("เย็น", 1, true) then
+					return "COLD"
 				end
 			end
+
 			local col = nil
 			if d:IsA("ImageLabel") or d:IsA("ImageButton") then
 				col = d.ImageColor3
 			elseif d:IsA("Frame") then
 				col = d.BackgroundColor3
 			end
+
 			if col then
 				local r, g, b = col.R * 255, col.G * 255, col.B * 255
-				-- โทนส้ม/แดงของไฟ/อุ่น (เลี่ยงฟ้า/น้ำแข็งที่ b สูงกว่า r)
-				if r >= 175 and g >= 45 and g <= 195 and b <= 95 and r > b + 60 then
-					return true
+				-- สีส้ม / แดง / เหลืองอมส้ม (ใกล้ของ)
+				if r >= 170 and g >= 40 and g <= 215 and b <= 105 and r > b + 55 then
+					return "WARM"
+				end
+				-- สีฟ้า / น้ำเงินของน้ำแข็ง (ไกลของ)
+				if b >= 145 and r <= 120 then
+					return "COLD"
 				end
 			end
 		end
 	end
-	return false
+	return "OTHER"
 end
 
--- 4 ทิศรอบช่อง: ล่าง -> ซ้าย -> ขวา -> บน
-local function getPlusNeighbors(idx)
+local function refreshOpenedCellStates(cells)
+	local warmList = {}
+	for idx, btn in pairs(cells) do
+		if triedInBoard[idx] then
+			local st = classifyOpenedCell(btn)
+			cellState[idx] = st
+			if st == "WARM" then
+				table.insert(warmList, idx)
+			end
+		end
+	end
+	return warmList
+end
+
+local function getCoords(idx)
 	local r = math.floor((idx - 1) / 7) + 1
 	local c = ((idx - 1) % 7) + 1
-	local dirs = {
-		{ dr = 1,  dc = 0, name = "ล่าง" },
-		{ dr = 0,  dc = -1, name = "ซ้าย" },
-		{ dr = 0,  dc = 1,  name = "ขวา" },
-		{ dr = -1, dc = 0, name = "บน" },
-	}
-	local result = {}
-	for _, dir in ipairs(dirs) do
-		local nr = r + dir.dr
-		local nc = c + dir.dc
-		if nr >= 1 and nr <= 5 and nc >= 1 and nc <= 7 then
-			table.insert(result, { idx = (nr - 1) * 7 + nc, dirName = dir.name })
-		end
-	end
-	return result
+	return r, c
 end
 
-local function enqueuePlusAround(idx)
-	for _, item in ipairs(getPlusNeighbors(idx)) do
-		if not triedInBoard[item.idx] and not plusQueuedSet[item.idx] then
-			plusQueuedSet[item.idx] = true
-			table.insert(plusQueue, { idx = item.idx, dirName = item.dirName, center = idx })
-		end
-	end
+local function chebyshevDist(a, b)
+	local ra, ca = getCoords(a)
+	local rb, cb = getCoords(b)
+	return math.max(math.abs(ra - rb), math.abs(ca - cb))
 end
 
-local function scanFireCells(cells)
-	for idx, btn in pairs(cells) do
-		if triedInBoard[idx] and not fireCellsSeen[idx] and cellHasFire(btn) then
-			fireCellsSeen[idx] = true
-			log("เจอไฟที่ Cell" .. tostring(idx) .. " -> ไล่ ล่าง/ซ้าย/ขวา/บน")
-			enqueuePlusAround(idx)
-		end
-	end
-end
-
-local function pickNextCell(cells)
+local function pickGuidedCell(cells)
 	if boardClickCount >= CONFIG.MaxClicksPerBoard then
 		return nil, nil, nil
 	end
 
-	scanFireCells(cells)
+	local warmCells = refreshOpenedCellStates(cells)
 
-	while #plusQueue > 0 do
-		local entry = table.remove(plusQueue, 1)
-		if not triedInBoard[entry.idx] and cells[entry.idx] then
-			return entry.idx, cells[entry.idx], string.format("+ จาก Cell%d (%s)", entry.center, entry.dirName)
+	-- ถ้าเจอสีส้ม/แดงแล้ว ให้เลือกช่องที่ยังไม่เคยเปิดซึ่งใกล้จุดสีส้ม/แดงที่สุดก่อนเสมอ
+	if #warmCells > 0 then
+		local bestCandidate = nil
+		local bestScore = math.huge
+		local bestAnchor = nil
+		local bestDist = nil
+
+		for idx, btn in pairs(cells) do
+			if not triedInBoard[idx] then
+				local minD = math.huge
+				local closestWarm = nil
+				for _, wIdx in ipairs(warmCells) do
+					local d = chebyshevDist(idx, wIdx)
+					if d < minD then
+						minD = d
+						closestWarm = wIdx
+					end
+				end
+
+				-- ให้คะแนนระยะใกล้จุดสีส้ม/แดงเป็นหลัก และบวกค่าปรับเล็กน้อยถ้าอยู่ติดช่องน้ำแข็ง
+				local icePenalty = 0
+				for _, cIdx in pairs(cells) do
+					if cellState[cIdx] == "COLD" and chebyshevDist(idx, cIdx) == 1 then
+						icePenalty += 0.35
+					end
+				end
+
+				local score = minD + icePenalty
+				if score < bestScore then
+					bestScore = score
+					bestCandidate = idx
+					bestAnchor = closestWarm
+					bestDist = minD
+				end
+			end
+		end
+
+		if bestCandidate then
+			return bestCandidate, cells[bestCandidate], string.format("เกาะโซนส้ม/แดง Cell%d (ห่าง %d)", bestAnchor, bestDist)
 		end
 	end
 
-	for offset = 0, #scoutOrder - 1 do
-		local posIdx = ((scoutPointer - 1 + offset) % #scoutOrder) + 1
-		local cellNum = scoutOrder[posIdx]
-		if not triedInBoard[cellNum] and cells[cellNum] then
-			scoutPointer = (posIdx % #scoutOrder) + 1
-			return cellNum, cells[cellNum], "สำรวจจุดหลัก"
+	-- ยังไม่เจอสีส้ม/แดง: สุ่ม/กระจายจุดเริ่มต้นเพื่อหาโซนอุ่นให้เจอ
+	local unvisited = {}
+	for idx, btn in pairs(cells) do
+		if not triedInBoard[idx] then
+			table.insert(unvisited, idx)
 		end
 	end
 
-	for idx = 1, 35 do
-		if not triedInBoard[idx] and cells[idx] then
-			return idx, cells[idx], "ไล่ช่องที่เหลือ"
+	for offset = 0, #initialScouts - 1 do
+		local pos = ((scoutIndex - 1 + offset) % #initialScouts) + 1
+		local cand = initialScouts[pos]
+		if not triedInBoard[cand] and cells[cand] then
+			scoutIndex = (pos % #initialScouts) + 1
+			return cand, cells[cand], "หาจุดเริ่มต้นโซนอุ่น"
 		end
+	end
+
+	if #unvisited > 0 then
+		local randIdx = unvisited[math.random(1, #unvisited)]
+		return randIdx, cells[randIdx], "สุ่มหาจุดอุ่นเพิ่ม"
 	end
 
 	return nil, nil, nil
@@ -246,11 +280,9 @@ end
 
 local function resetBoardState()
 	triedInBoard = {}
-	fireCellsSeen = {}
+	cellState = {}
 	boardClickCount = 0
-	plusQueue = {}
-	plusQueuedSet = {}
-	scoutPointer = 1
+	scoutIndex = 1
 end
 
 local function stepSearchMinigame()
@@ -324,7 +356,7 @@ local function stepDigHunt()
 	end
 
 	if count > 0 then
-		local idx, btn, reason = pickNextCell(cells)
+		local idx, btn, reason = pickGuidedCell(cells)
 		if btn then
 			triedInBoard[idx] = true
 			boardClickCount += 1
