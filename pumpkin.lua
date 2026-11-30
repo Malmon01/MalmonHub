@@ -8,7 +8,7 @@ local CONFIG = {
 	LoopDelay = 0.02,
 	HitCooldown = 0.55,
 	ZonePadding = 7,
-	CellClickDelay = 1.1,
+	CellClickDelay = 1.15,
 	MaxClicksPerBoard = 7,
 	KeyHold = 0.035,
 }
@@ -17,10 +17,10 @@ local isRunning = false
 local farmThread = nil
 local lastHitTime = 0
 local triedInBoard = {}
-local cellState = {} -- [idx] = "WARM" | "COLD" | "OTHER"
+local cellTag = {} -- [idx] = "WARM" | "COLD" | "TRAP" | "UNKNOWN"
 local boardClickCount = 0
-local initialScouts = { 18, 12, 24, 8, 28, 15, 21 }
-local scoutIndex = 1
+local lastCellIdx = nil
+local anchorWarmIdx = nil
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
@@ -141,138 +141,152 @@ local function checkAlignmentSameColumn(digGui)
 	return false, nil
 end
 
--- อ่านสถานะของช่องที่เปิดไปแล้ว: สีส้ม/แดง = WARM, สีฟ้า/น้ำแข็ง = COLD
-local function classifyOpenedCell(cellBtn)
-	if not cellBtn then return "OTHER" end
-	for _, d in ipairs(cellBtn:GetDescendants()) do
-		if d:IsA("GuiObject") and isActuallyVisible(d) then
-			if d:IsA("TextLabel") then
-				local t = d.Text
-				if t:find("ร้อน", 1, true) or t:find("อุ่น", 1, true) then
-					return "WARM"
-				elseif t:find("เย็น", 1, true) then
-					return "COLD"
-				end
-			end
-
-			local col = nil
-			if d:IsA("ImageLabel") or d:IsA("ImageButton") then
-				col = d.ImageColor3
-			elseif d:IsA("Frame") then
-				col = d.BackgroundColor3
-			end
-
-			if col then
-				local r, g, b = col.R * 255, col.G * 255, col.B * 255
-				-- สีส้ม / แดง / เหลืองอมส้ม (ใกล้ของ)
-				if r >= 170 and g >= 40 and g <= 215 and b <= 105 and r > b + 55 then
-					return "WARM"
-				end
-				-- สีฟ้า / น้ำเงินของน้ำแข็ง (ไกลของ)
-				if b >= 145 and r <= 120 then
-					return "COLD"
-				end
-			end
-		end
-	end
-	return "OTHER"
-end
-
-local function refreshOpenedCellStates(cells)
-	local warmList = {}
-	for idx, btn in pairs(cells) do
-		if triedInBoard[idx] then
-			local st = classifyOpenedCell(btn)
-			cellState[idx] = st
-			if st == "WARM" then
-				table.insert(warmList, idx)
-			end
-		end
-	end
-	return warmList
-end
-
 local function getCoords(idx)
 	local r = math.floor((idx - 1) / 7) + 1
 	local c = ((idx - 1) % 7) + 1
 	return r, c
 end
 
-local function chebyshevDist(a, b)
+local function gridDist(a, b)
 	local ra, ca = getCoords(a)
 	local rb, cb = getCoords(b)
 	return math.max(math.abs(ra - rb), math.abs(ca - cb))
 end
 
-local function pickGuidedCell(cells)
+-- อ่านผลของช่องที่เพิ่งจิ้มล่าสุดเพื่อดูว่าเป็นน้ำแข็ง/กับดักหรือโซนอุ่น
+local function inspectLastCellResult(digGui, cells)
+	if not lastCellIdx then return end
+	local btn = cells[lastCellIdx]
+	if btn then
+		for _, d in ipairs(btn:GetDescendants()) do
+			if d:IsA("GuiObject") and isActuallyVisible(d) then
+				if d:IsA("TextLabel") then
+					local t = d.Text
+					if t:find("เย็น", 1, true) then
+						cellTag[lastCellIdx] = "COLD"
+						return
+					elseif t:find("ร้อน", 1, true) or t:find("อุ่น", 1, true) then
+						cellTag[lastCellIdx] = "WARM"
+						anchorWarmIdx = lastCellIdx
+						return
+					end
+				end
+				local col = nil
+				if d:IsA("ImageLabel") or d:IsA("ImageButton") then
+					col = d.ImageColor3
+				elseif d:IsA("Frame") then
+					col = d.BackgroundColor3
+				end
+				if col then
+					local r, g, b = col.R * 255, col.G * 255, col.B * 255
+					if b >= 145 and r <= 120 then
+						cellTag[lastCellIdx] = "COLD"
+						return
+					elseif r >= 170 and g >= 40 and g <= 215 and b <= 105 and r > b + 55 then
+						cellTag[lastCellIdx] = "WARM"
+						anchorWarmIdx = lastCellIdx
+						return
+					end
+				end
+			end
+		end
+	end
+
+	-- ดูข้อความสถานะมุมขวาของกระดาน
+	for _, d in ipairs(digGui:GetDescendants()) do
+		if d:IsA("TextLabel") and isActuallyVisible(d) then
+			local t = d.Text
+			if #t > 0 and #t <= 90 and not t:find("คำใบ้ความร้อน (ห่างจากพระ)", 1, true) then
+				if t:find("เย็นเฉียบ", 1, true) or t:find("เย็นๆ", 1, true) then
+					cellTag[lastCellIdx] = "COLD"
+				elseif t:find("ร้อนจัด", 1, true) or t:find("อุ่น", 1, true) then
+					cellTag[lastCellIdx] = "WARM"
+					anchorWarmIdx = lastCellIdx
+				end
+			end
+		end
+	end
+end
+
+-- คืนช่องที่ยังไม่เคยเปิด เรียงจากใกล้จุดอ้างอิงที่สุดก่อน (ระยะ 1 -> ระยะ 2 -> ระยะ 3+)
+local function findNearestUnvisited(cells, originIdx, avoidColdNeighbors)
+	local candidates = {}
+	for idx, btn in pairs(cells) do
+		if not triedInBoard[idx] then
+			local d = originIdx and gridDist(idx, originIdx) or 99
+			local coldPen = 0
+			if avoidColdNeighbors then
+				for cIdx, tag in pairs(cellTag) do
+					if tag == "COLD" and gridDist(idx, cIdx) == 1 then
+						coldPen += 0.4
+					end
+				end
+			end
+			table.insert(candidates, { idx = idx, btn = btn, dist = d, score = d + coldPen })
+		end
+	end
+
+	table.sort(candidates, function(a, b)
+		if a.score ~= b.score then
+			return a.score < b.score
+		end
+		return a.idx < b.idx
+	end)
+
+	return candidates[1]
+end
+
+local function pickNearbyCell(digGui, cells)
 	if boardClickCount >= CONFIG.MaxClicksPerBoard then
 		return nil, nil, nil
 	end
 
-	local warmCells = refreshOpenedCellStates(cells)
+	inspectLastCellResult(digGui, cells)
 
-	-- ถ้าเจอสีส้ม/แดงแล้ว ให้เลือกช่องที่ยังไม่เคยเปิดซึ่งใกล้จุดสีส้ม/แดงที่สุดก่อนเสมอ
-	if #warmCells > 0 then
-		local bestCandidate = nil
-		local bestScore = math.huge
-		local bestAnchor = nil
-		local bestDist = nil
+	-- จุดเริ่มต้นแรกของกระดาน: เลือกกลางกระดาน Cell18
+	if not lastCellIdx and cells[18] and not triedInBoard[18] then
+		return 18, cells[18], "เริ่มกลางกระดาน"
+	end
 
+	-- ถ้ามีจุดอุ่นที่ยืนยันได้ ให้เกาะใกล้จุดอุ่นนั้นก่อน
+	if anchorWarmIdx then
+		local nearWarm = findNearestUnvisited(cells, anchorWarmIdx, true)
+		if nearWarm then
+			return nearWarm.idx, nearWarm.btn, string.format("ใกล้จุดอุ่น Cell%d (ระยะ %d)", anchorWarmIdx, nearWarm.dist)
+		end
+	end
+
+	-- ถ้าช่องล่าสุดเป็นน้ำแข็ง/เย็น ให้ขยับออกจากจุดเย็นไปหาช่องที่อยู่ห่างจากจุดเย็นและใกล้จุดเดิมก่อน
+	if lastCellIdx and cellTag[lastCellIdx] == "COLD" then
+		local bestAway = nil
+		local bestVal = -math.huge
 		for idx, btn in pairs(cells) do
 			if not triedInBoard[idx] then
-				local minD = math.huge
-				local closestWarm = nil
-				for _, wIdx in ipairs(warmCells) do
-					local d = chebyshevDist(idx, wIdx)
-					if d < minD then
-						minD = d
-						closestWarm = wIdx
+				local dLast = gridDist(idx, lastCellIdx)
+				local coldCount = 0
+				for cIdx, tag in pairs(cellTag) do
+					if tag == "COLD" and gridDist(idx, cIdx) == 1 then
+						coldCount += 1
 					end
 				end
-
-				-- ให้คะแนนระยะใกล้จุดสีส้ม/แดงเป็นหลัก และบวกค่าปรับเล็กน้อยถ้าอยู่ติดช่องน้ำแข็ง
-				local icePenalty = 0
-				for _, cIdx in pairs(cells) do
-					if cellState[cIdx] == "COLD" and chebyshevDist(idx, cIdx) == 1 then
-						icePenalty += 0.35
-					end
-				end
-
-				local score = minD + icePenalty
-				if score < bestScore then
-					bestScore = score
-					bestCandidate = idx
-					bestAnchor = closestWarm
-					bestDist = minD
+				-- ขยับออกห่างจากจุดเย็นล่าสุด (ระยะ 2-3) แต่ไม่เด้งไปสุดอีกฝั่ง (ไม่เกินระยะ 3)
+				local distScore = (dLast == 2 or dLast == 3) and 2.0 or (dLast == 1 and 0.5 or -1.0)
+				local val = distScore - (coldCount * 1.2)
+				if val > bestVal then
+					bestVal = val
+					bestAway = { idx = idx, btn = btn, dLast = dLast }
 				end
 			end
 		end
-
-		if bestCandidate then
-			return bestCandidate, cells[bestCandidate], string.format("เกาะโซนส้ม/แดง Cell%d (ห่าง %d)", bestAnchor, bestDist)
+		if bestAway then
+			return bestAway.idx, bestAway.btn, string.format("ขยับหนีน้ำแข็ง Cell%d (ระยะ %d)", lastCellIdx, bestAway.dLast)
 		end
 	end
 
-	-- ยังไม่เจอสีส้ม/แดง: สุ่ม/กระจายจุดเริ่มต้นเพื่อหาโซนอุ่นให้เจอ
-	local unvisited = {}
-	for idx, btn in pairs(cells) do
-		if not triedInBoard[idx] then
-			table.insert(unvisited, idx)
-		end
-	end
-
-	for offset = 0, #initialScouts - 1 do
-		local pos = ((scoutIndex - 1 + offset) % #initialScouts) + 1
-		local cand = initialScouts[pos]
-		if not triedInBoard[cand] and cells[cand] then
-			scoutIndex = (pos % #initialScouts) + 1
-			return cand, cells[cand], "หาจุดเริ่มต้นโซนอุ่น"
-		end
-	end
-
-	if #unvisited > 0 then
-		local randIdx = unvisited[math.random(1, #unvisited)]
-		return randIdx, cells[randIdx], "สุ่มหาจุดอุ่นเพิ่ม"
+	-- กรณีทั่วไป: เลือกช่องที่อยู่ใกล้ช่องที่เพิ่งจิ้มล่าสุดที่สุดก่อนเสมอ (ไม่กระโดดไกล)
+	local nearest = findNearestUnvisited(cells, lastCellIdx, true)
+	if nearest then
+		return nearest.idx, nearest.btn, string.format("ไล่ใกล้ Cell%d (ระยะ %d)", lastCellIdx or 0, nearest.dist)
 	end
 
 	return nil, nil, nil
@@ -280,9 +294,10 @@ end
 
 local function resetBoardState()
 	triedInBoard = {}
-	cellState = {}
+	cellTag = {}
 	boardClickCount = 0
-	scoutIndex = 1
+	lastCellIdx = nil
+	anchorWarmIdx = nil
 end
 
 local function stepSearchMinigame()
@@ -356,10 +371,11 @@ local function stepDigHunt()
 	end
 
 	if count > 0 then
-		local idx, btn, reason = pickGuidedCell(cells)
+		local idx, btn, reason = pickNearbyCell(gui, cells)
 		if btn then
 			triedInBoard[idx] = true
 			boardClickCount += 1
+			lastCellIdx = idx
 			log(string.format("จิ้ม Cell%d (%d/%d) [%s]", idx, boardClickCount, CONFIG.MaxClicksPerBoard, tostring(reason)))
 			triggerClick(btn, "Cell" .. tostring(idx))
 			task.wait(CONFIG.CellClickDelay)
