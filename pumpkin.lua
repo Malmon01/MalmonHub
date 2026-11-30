@@ -8,16 +8,15 @@ local CONFIG = {
 	LoopDelay = 0.02,
 	HitCooldown = 0.55,
 	ZonePadding = 7,
-	CellClickDelay = 0.55,
+	CellClickDelay = 1.2, -- รอผลหลังจิ้มแต่ละช่อง เพื่อไม่ให้รัวจนแรงขุดหมดไว
 	KeyHold = 0.035,
 }
 
 local isRunning = false
 local farmThread = nil
 local lastHitTime = 0
-local clickedCells = {}
-local lastCellIdx = nil
-local lastGuiSignature = ""
+local nextCellPointer = 1
+local triedInBoard = {}
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
@@ -138,68 +137,26 @@ local function checkAlignmentSameColumn(digGui)
 	return false, nil
 end
 
-local function getNeighborsAtDistance(idx, minDist, maxDist)
-	local r = math.floor((idx - 1) / 7) + 1
-	local c = ((idx - 1) % 7) + 1
-	local list = {}
-
-	for nr = 1, 5 do
-		for nc = 1, 7 do
-			local dist = math.max(math.abs(nr - r), math.abs(nc - c))
-			if dist >= minDist and dist <= maxDist then
-				table.insert(list, (nr - 1) * 7 + nc)
-			end
-		end
-	end
-	return list
-end
-
-local function readHeatStatus(digGui)
-	for _, d in ipairs(digGui:GetDescendants()) do
-		if d:IsA("TextLabel") and isActuallyVisible(d) then
-			local t = d.Text
-			if #t > 0 and #t <= 80 and not t:find("คำใบ้ความร้อน (ห่างจากพระ)", 1, true) then
-				if t:find("ร้อนจัด", 1, true) then return "HOT" end
-				if t:find("อุ่น", 1, true) then return "WARM" end
-				if t:find("เย็นๆ", 1, true) then return "COOL" end
-				if t:find("เย็นเฉียบ", 1, true) then return "COLD" end
-			end
-		end
-	end
-	return nil
-end
-
-local function pickBoardCell(digGui, cells)
-	local heat = readHeatStatus(digGui)
-
-	if lastCellIdx and heat == "HOT" then
-		for _, nIdx in ipairs(getNeighborsAtDistance(lastCellIdx, 1, 1)) do
-			if not clickedCells[nIdx] and cells[nIdx] then
-				return nIdx, cells[nIdx], "ติดกัน (ร้อนจัด)"
-			end
-		end
-	elseif lastCellIdx and heat == "WARM" then
-		for _, nIdx in ipairs(getNeighborsAtDistance(lastCellIdx, 2, 2)) do
-			if not clickedCells[nIdx] and cells[nIdx] then
-				return nIdx, cells[nIdx], "ห่าง 2 ช่อง (อุ่น)"
-			end
+local function pickNextBoardCell(cells)
+	-- เดินหน้าหาช่องถัดไปจากตัวชี้ปัจจุบันก่อน เพื่อไม่ให้ค้างอยู่ที่ Cell1
+	for offset = 0, 34 do
+		local idx = ((nextCellPointer - 1 + offset) % 35) + 1
+		if not triedInBoard[idx] and cells[idx] then
+			nextCellPointer = (idx % 35) + 1
+			return idx, cells[idx]
 		end
 	end
 
-	local scout = { 18, 10, 12, 24, 26, 3, 5, 31, 33, 15, 21, 8, 14, 22, 28 }
-	for _, idx in ipairs(scout) do
-		if not clickedCells[idx] and cells[idx] then
-			return idx, cells[idx], "สำรวจกระจาย"
-		end
-	end
-
+	-- ถ้าลองครบทุกช่องแล้วยังไม่จบ ให้รีเซ็ตแล้วเริ่มใหม่
+	triedInBoard = {}
 	for idx = 1, 35 do
-		if not clickedCells[idx] and cells[idx] then
-			return idx, cells[idx], "ไล่ช่องที่เหลือ"
+		if cells[idx] then
+			nextCellPointer = (idx % 35) + 1
+			return idx, cells[idx]
 		end
 	end
 
-	return nil, nil, nil
+	return nil, nil
 end
 
 local function stepSearchMinigame()
@@ -222,7 +179,8 @@ end
 local function stepDigHunt()
 	local gui = playerGui:FindFirstChild("DigHuntGui")
 	if not gui or not gui.Enabled then
-		lastGuiSignature = ""
+		triedInBoard = {}
+		nextCellPointer = 1
 		return false
 	end
 
@@ -243,9 +201,8 @@ local function stepDigHunt()
 		if d:IsA("GuiButton") and isActuallyVisible(d) then
 			local txt = (d:IsA("TextButton") and d.Text) or ""
 			if txt:find("เริ่มขุด", 1, true) then
-				-- เริ่มกระดานใหม่ ให้รีเซ็ตช่องที่เคยจิ้มของรอบก่อนหน้า
-				clickedCells = {}
-				lastCellIdx = nil
+				triedInBoard = {}
+				nextCellPointer = 1
 				triggerClick(d, "เริ่มขุด")
 				task.wait(0.6)
 				return true
@@ -274,18 +231,10 @@ local function stepDigHunt()
 	end
 
 	if count > 0 then
-		local sig = tostring(count)
-		if sig ~= lastGuiSignature then
-			lastGuiSignature = sig
-			clickedCells = {}
-			lastCellIdx = nil
-		end
-
-		local idx, btn, reason = pickBoardCell(gui, cells)
+		local idx, btn = pickNextBoardCell(cells)
 		if btn then
-			clickedCells[idx] = true
-			lastCellIdx = idx
-			log(string.format("จิ้ม Cell%d (%s)", idx, tostring(reason)))
+			triedInBoard[idx] = true
+			log("จิ้ม Cell" .. tostring(idx))
 			triggerClick(btn, "Cell" .. tostring(idx))
 			task.wait(CONFIG.CellClickDelay)
 			return true
