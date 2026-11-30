@@ -12,7 +12,7 @@ local CONFIG = {
 
 local isRunning = false
 local farmThread = nil
-local loggedGridDebug = false
+local dumpedDigGui = false
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
@@ -97,6 +97,24 @@ local function clickTextButton(keywords)
 	return false
 end
 
+local function dumpDigHuntStructure(digGui)
+	if dumpedDigGui or not digGui then return end
+	dumpedDigGui = true
+	log("=== โครงสร้าง DigHuntGui ===")
+	local count = 0
+	for _, obj in ipairs(digGui:GetDescendants()) do
+		if obj:IsA("GuiObject") then
+			count += 1
+			if count <= 60 then
+				local sz = obj.AbsoluteSize
+				log(string.format("[%s] %s | Vis=%s | Size=%.0fx%.0f",
+					obj.ClassName, obj.Name, tostring(obj.Visible), sz.X, sz.Y))
+			end
+		end
+	end
+	log("=== รวม GuiObject ทั้งหมดใน DigHuntGui: " .. tostring(count) .. " ===")
+end
+
 local function solveLockbox()
 	local lockGui = playerGui:FindFirstChild("LockboxGui")
 	local root = lockGui and lockGui:FindFirstChild("Root")
@@ -116,13 +134,15 @@ local function getDigTiles()
 	local digGui = playerGui:FindFirstChild("DigHuntGui")
 	if not digGui then return {} end
 
+	dumpDigHuntStructure(digGui)
+
 	local candidates = {}
 	local sizeBuckets = {}
 
 	for _, obj in ipairs(digGui:GetDescendants()) do
 		if obj:IsA("GuiObject") and obj.Visible then
 			local sz = obj.AbsoluteSize
-			if sz.X >= 20 and sz.Y >= 20 and sz.X <= 260 and sz.Y <= 260 then
+			if sz.X >= 10 and sz.Y >= 10 and sz.X <= 400 and sz.Y <= 400 then
 				local key = string.format("%dx%d", math.floor(sz.X + 0.5), math.floor(sz.Y + 0.5))
 				sizeBuckets[key] = (sizeBuckets[key] or 0) + 1
 				table.insert(candidates, obj)
@@ -132,7 +152,7 @@ local function getDigTiles()
 
 	local bestKey, bestCount = nil, 0
 	for k, cnt in pairs(sizeBuckets) do
-		if cnt >= 20 and cnt <= 45 and cnt > bestCount then
+		if cnt >= 15 and cnt <= 60 and cnt > bestCount then
 			bestKey = k
 			bestCount = cnt
 		end
@@ -154,15 +174,6 @@ local function getDigTiles()
 		end
 	end
 
-	if not loggedGridDebug and #tiles == 0 then
-		loggedGridDebug = true
-		local summary = {}
-		for k, cnt in pairs(sizeBuckets) do
-			table.insert(summary, k .. "=" .. cnt)
-		end
-		log("ดีบักขนาด GuiObject ใน DigHuntGui: " .. table.concat(summary, ", "))
-	end
-
 	table.sort(tiles, function(a, b)
 		if math.abs(a.AbsolutePosition.Y - b.AbsolutePosition.Y) > 12 then
 			return a.AbsolutePosition.Y < b.AbsolutePosition.Y
@@ -179,6 +190,7 @@ local function solveDigHunt()
 
 	log("เข้าด่าน 2 (DigHuntGui)")
 	local t0 = os.clock()
+	local lastZeroLog = 0
 	while isRunning and (os.clock() - t0) < CONFIG.MaxWaitPerStage do
 		clickTextButton({ "เข้าใจแล้ว" })
 		if clickTextButton({ "ตกลง" }) then
@@ -200,6 +212,10 @@ local function solveDigHunt()
 				end
 			end
 		else
+			if os.clock() - lastZeroLog >= 2 then
+				lastZeroLog = os.clock()
+				log("ยังไม่เจอช่องขุดใน DigHuntGui...")
+			end
 			task.wait(0.25)
 		end
 	end
