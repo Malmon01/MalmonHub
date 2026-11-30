@@ -4,6 +4,8 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
+local SPAWN_CFRAME = CFrame.new(-519.288574, 4.99802494, 155.247192)
+
 local CONFIG = {
 	LoopDelay = 0.02,
 	HitCooldown = 0.55,
@@ -11,19 +13,58 @@ local CONFIG = {
 	CellClickDelay = 1.15,
 	MaxClicksPerBoard = 7,
 	KeyHold = 0.035,
+	WarpCooldown = 1.2,
+	PressEDelay = 0.45,
 }
 
 local isRunning = false
 local farmThread = nil
 local lastHitTime = 0
+local lastWarpTime = 0
+local wasInMinigame = false
+local needsReturnWarp = false
+
 local triedInBoard = {}
-local cellTag = {} -- [idx] = "WARM" | "COLD" | "TRAP" | "UNKNOWN"
+local cellTag = {}
 local boardClickCount = 0
 local lastCellIdx = nil
 local anchorWarmIdx = nil
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
+end
+
+local function getHRP()
+	local char = player.Character or player.CharacterAdded:Wait()
+	return char:FindFirstChild("HumanoidRootPart")
+end
+
+local function teleportToSpawn(reason)
+	local hrp = getHRP()
+	if not hrp then return false end
+	if (os.clock() - lastWarpTime) < CONFIG.WarpCooldown then return false end
+
+	lastWarpTime = os.clock()
+	log("วาร์ปไปจุดเกิด (" .. tostring(reason) .. ")")
+	pcall(function()
+		if player.Character then
+			player.Character:PivotTo(SPAWN_CFRAME)
+		else
+			hrp.CFrame = SPAWN_CFRAME
+		end
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+	end)
+	return true
+end
+
+local function pressKey(keyCode, label)
+	log("กดปุ่ม: " .. tostring(label))
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
+		task.wait(CONFIG.KeyHold)
+		VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+	end)
 end
 
 local function isActuallyVisible(guiObj)
@@ -153,7 +194,6 @@ local function gridDist(a, b)
 	return math.max(math.abs(ra - rb), math.abs(ca - cb))
 end
 
--- อ่านผลของช่องที่เพิ่งจิ้มล่าสุดเพื่อดูว่าเป็นน้ำแข็ง/กับดักหรือโซนอุ่น
 local function inspectLastCellResult(digGui, cells)
 	if not lastCellIdx then return end
 	local btn = cells[lastCellIdx]
@@ -192,7 +232,6 @@ local function inspectLastCellResult(digGui, cells)
 		end
 	end
 
-	-- ดูข้อความสถานะมุมขวาของกระดาน
 	for _, d in ipairs(digGui:GetDescendants()) do
 		if d:IsA("TextLabel") and isActuallyVisible(d) then
 			local t = d.Text
@@ -208,7 +247,6 @@ local function inspectLastCellResult(digGui, cells)
 	end
 end
 
--- คืนช่องที่ยังไม่เคยเปิด เรียงจากใกล้จุดอ้างอิงที่สุดก่อน (ระยะ 1 -> ระยะ 2 -> ระยะ 3+)
 local function findNearestUnvisited(cells, originIdx, avoidColdNeighbors)
 	local candidates = {}
 	for idx, btn in pairs(cells) do
@@ -243,12 +281,10 @@ local function pickNearbyCell(digGui, cells)
 
 	inspectLastCellResult(digGui, cells)
 
-	-- จุดเริ่มต้นแรกของกระดาน: เลือกกลางกระดาน Cell18
 	if not lastCellIdx and cells[18] and not triedInBoard[18] then
 		return 18, cells[18], "เริ่มกลางกระดาน"
 	end
 
-	-- ถ้ามีจุดอุ่นที่ยืนยันได้ ให้เกาะใกล้จุดอุ่นนั้นก่อน
 	if anchorWarmIdx then
 		local nearWarm = findNearestUnvisited(cells, anchorWarmIdx, true)
 		if nearWarm then
@@ -256,7 +292,6 @@ local function pickNearbyCell(digGui, cells)
 		end
 	end
 
-	-- ถ้าช่องล่าสุดเป็นน้ำแข็ง/เย็น ให้ขยับออกจากจุดเย็นไปหาช่องที่อยู่ห่างจากจุดเย็นและใกล้จุดเดิมก่อน
 	if lastCellIdx and cellTag[lastCellIdx] == "COLD" then
 		local bestAway = nil
 		local bestVal = -math.huge
@@ -269,7 +304,6 @@ local function pickNearbyCell(digGui, cells)
 						coldCount += 1
 					end
 				end
-				-- ขยับออกห่างจากจุดเย็นล่าสุด (ระยะ 2-3) แต่ไม่เด้งไปสุดอีกฝั่ง (ไม่เกินระยะ 3)
 				local distScore = (dLast == 2 or dLast == 3) and 2.0 or (dLast == 1 and 0.5 or -1.0)
 				local val = distScore - (coldCount * 1.2)
 				if val > bestVal then
@@ -283,7 +317,6 @@ local function pickNearbyCell(digGui, cells)
 		end
 	end
 
-	-- กรณีทั่วไป: เลือกช่องที่อยู่ใกล้ช่องที่เพิ่งจิ้มล่าสุดที่สุดก่อนเสมอ (ไม่กระโดดไกล)
 	local nearest = findNearestUnvisited(cells, lastCellIdx, true)
 	if nearest then
 		return nearest.idx, nearest.btn, string.format("ไล่ใกล้ Cell%d (ระยะ %d)", lastCellIdx or 0, nearest.dist)
@@ -298,6 +331,15 @@ local function resetBoardState()
 	boardClickCount = 0
 	lastCellIdx = nil
 	anchorWarmIdx = nil
+end
+
+local function hasVisibleCellButton(gui)
+	for _, d in ipairs(gui:GetDescendants()) do
+		if d:IsA("GuiButton") and isActuallyVisible(d) and d.Name:match("^Cell%d+$") then
+			return true
+		end
+	end
+	return false
 end
 
 local function stepSearchMinigame()
@@ -352,7 +394,8 @@ local function stepDigHunt()
 				return true
 			elseif txt:find("ตกลง", 1, true) or txt:find("เข้าใจแล้ว", 1, true) then
 				triggerClick(d, txt)
-				task.wait(0.6)
+				needsReturnWarp = true
+				task.wait(0.5)
 				return true
 			end
 		end
@@ -381,6 +424,7 @@ local function stepDigHunt()
 			task.wait(CONFIG.CellClickDelay)
 			return true
 		else
+			needsReturnWarp = true
 			task.wait(0.4)
 			return true
 		end
@@ -389,15 +433,48 @@ local function stepDigHunt()
 	return false
 end
 
-local function runLoop()
-	log("เริ่มทำงาน")
-	local lastIdleLog = 0
-	while isRunning do
-		local acted = stepDigHunt() or stepSearchMinigame()
-		if not acted and (os.clock() - lastIdleLog) >= 2 then
-			lastIdleLog = os.clock()
-			log("รอหน้ามินิเกมที่เปิดอยู่...")
+local function isAnyMinigameActive()
+	local searchGui = playerGui:FindFirstChild("SearchMinigameGui")
+	if searchGui and searchGui.Enabled then
+		return true
+	end
+	local digGui = playerGui:FindFirstChild("DigHuntGui")
+	if digGui and digGui.Enabled then
+		if findActivePryButton(digGui) or hasVisibleCellButton(digGui) then
+			return true
 		end
+	end
+	return false
+end
+
+local function runLoop()
+	log("เริ่มทำงาน (โหมดวาร์ป + กด E + กลับจุดเดิมหลังจบมินิเกม)")
+	needsReturnWarp = true
+	wasInMinigame = false
+
+	while isRunning do
+		local activeMinigame = isAnyMinigameActive()
+
+		if activeMinigame then
+			wasInMinigame = true
+			stepDigHunt()
+			stepSearchMinigame()
+		else
+			-- เพิ่งจบมินิเกม หรือเพิ่งกดเปิดรอบใหม่ ให้วาร์ปกลับจุดเกิดทันทีแล้วกด E
+			if wasInMinigame or needsReturnWarp then
+				wasInMinigame = false
+				needsReturnWarp = false
+				teleportToSpawn("จบมินิเกม/เริ่มรอบใหม่")
+				task.wait(CONFIG.PressEDelay)
+				if isRunning and not isAnyMinigameActive() then
+					pressKey(Enum.KeyCode.E, "E")
+					task.wait(0.6)
+				end
+			else
+				task.wait(0.3)
+			end
+		end
+
 		task.wait(CONFIG.LoopDelay)
 	end
 	log("หยุดทำงาน")
