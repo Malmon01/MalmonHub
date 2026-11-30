@@ -4,15 +4,9 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
-local CONFIG = {
-	WarpDelay = 0.5,
-	ClickDelay = 0.14,
-	MaxWaitPerStage = 45,
-}
-
 local isRunning = false
 local farmThread = nil
-local printedFullDigTree = false
+local dumpedLockbox = false
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
@@ -29,23 +23,37 @@ local function getSpotCFrame(spot)
 			return spot:GetPivot()
 		end
 	end)
-	if okPivot and typeof(cfPivot) == "CFrame" then
-		return cfPivot
-	end
+	if okPivot and typeof(cfPivot) == "CFrame" then return cfPivot end
 
 	local part = spot:IsA("BasePart") and spot or spot:FindFirstChildWhichIsA("BasePart", true)
-	if part then
-		return part.CFrame
-	end
+	if part then return part.CFrame end
 
-	local okPos, pos = pcall(function()
-		return spot.Position or spot.WorldPosition
-	end)
-	if okPos and typeof(pos) == "Vector3" then
-		return CFrame.new(pos)
-	end
-
+	local okPos, pos = pcall(function() return spot.Position or spot.WorldPosition end)
+	if okPos and typeof(pos) == "Vector3" then return CFrame.new(pos) end
 	return nil
+end
+
+local function dumpLockboxTree(lockGui)
+	if dumpedLockbox or not lockGui then return end
+	dumpedLockbox = true
+	log("=== โครงสร้าง LockboxGui ===")
+	local idx = 0
+	for _, d in ipairs(lockGui:GetDescendants()) do
+		if d:IsA("GuiObject") then
+			idx += 1
+			if idx <= 80 then
+				local txt = ""
+				pcall(function()
+					if d:IsA("TextLabel") or d:IsA("TextButton") then
+						txt = " Text='" .. tostring(d.Text) .. "'"
+					end
+				end)
+				log(string.format("#%d %s (%s) Vis=%s Size=%.0fx%.0f%s",
+					idx, d.Name, d.ClassName, tostring(d.Visible), d.AbsoluteSize.X, d.AbsoluteSize.Y, txt))
+			end
+		end
+	end
+	log("=== รวม GuiObject ใน LockboxGui: " .. tostring(idx) .. " ===")
 end
 
 local function clickGui(guiObj)
@@ -72,22 +80,26 @@ local function clickGui(guiObj)
 	return true
 end
 
-local function clickTextButton(keywords)
+local function clickAnyButtonWithText(keywords)
 	for _, gui in ipairs(playerGui:GetChildren()) do
 		if gui:IsA("ScreenGui") and gui.Enabled and gui.Name ~= "GrubBotGui" then
 			for _, desc in ipairs(gui:GetDescendants()) do
-				if desc:IsA("GuiButton") and desc.Visible then
-					local txt = (desc:IsA("TextButton") and desc.Text) or ""
-					if txt == "" then
-						local lbl = desc:FindFirstChildWhichIsA("TextLabel", true)
-						if lbl then txt = lbl.Text end
-					end
-					for _, kw in ipairs(keywords) do
-						if txt:find(kw, 1, true) then
-							log("กดปุ่ม: " .. txt)
-							clickGui(desc)
-							task.wait(0.25)
-							return true
+				if desc:IsA("GuiObject") and desc.Visible then
+					local txt = ""
+					pcall(function()
+						if desc:IsA("TextButton") or desc:IsA("TextLabel") then
+							txt = desc.Text
+						end
+					end)
+					if txt ~= "" then
+						for _, kw in ipairs(keywords) do
+							if txt:find(kw, 1, true) then
+								local targetBtn = desc:IsA("GuiButton") and desc or desc:FindFirstAncestorWhichIsA("GuiButton") or desc
+								log("เจอข้อความ '" .. txt .. "' -> คลิกที่ " .. targetBtn.Name .. " (" .. targetBtn.ClassName .. ")")
+								clickGui(targetBtn)
+								task.wait(0.25)
+								return true
+							end
 						end
 					end
 				end
@@ -97,112 +109,41 @@ local function clickTextButton(keywords)
 	return false
 end
 
-local function printFullDigTree(digGui)
-	if printedFullDigTree or not digGui then return end
-	printedFullDigTree = true
-	log("ScreenGui Enabled=" .. tostring(digGui.Enabled) .. " | Children=" .. tostring(#digGui:GetChildren()))
-	local idx = 0
-	for _, d in ipairs(digGui:GetDescendants()) do
-		if d:IsA("GuiObject") then
-			idx += 1
-			if idx <= 90 then
-				local pName = d.Parent and d.Parent.Name or "?"
-				log(string.format("#%d %s (%s) Parent=%s Vis=%s Size=%.0fx%.0f",
-					idx, d.Name, d.ClassName, pName, tostring(d.Visible), d.AbsoluteSize.X, d.AbsoluteSize.Y))
-			end
-		end
-	end
-	log("รวม GuiObject ทั้งหมดใน DigHuntGui: " .. tostring(idx))
-end
-
-local function solveLockbox()
-	local lockGui = playerGui:FindFirstChild("LockboxGui")
-	local root = lockGui and lockGui:FindFirstChild("Root")
-	if not root or not root.Visible then return end
-
-	log("เข้าด่าน 1 (LockboxGui)")
-	local t0 = os.clock()
-	while isRunning and root.Visible and (os.clock() - t0) < CONFIG.MaxWaitPerStage do
-		clickTextButton({ "เข้าใจแล้ว" })
-		if clickTextButton({ "ลุยต่อ", "ตกลง", "ออกจาก" }) then break end
-		clickTextButton({ "ดันสลัก" })
-		task.wait(0.22)
-	end
-end
-
-local function solveDigHunt()
-	local digGui = playerGui:FindFirstChild("DigHuntGui")
-	if not digGui then return end
-
-	log("เข้าด่าน 2 (DigHuntGui)")
-	printFullDigTree(digGui)
-
-	local t0 = os.clock()
-	while isRunning and (os.clock() - t0) < CONFIG.MaxWaitPerStage do
-		clickTextButton({ "เข้าใจแล้ว" })
-		if clickTextButton({ "ตกลง" }) then
-			log("จบด่าน 2 สำเร็จ")
-			return true
-		end
-		clickTextButton({ "เริ่มลุย" })
-		task.wait(0.3)
-	end
-	return false
-end
-
-local function visitSpot(spot, idx)
-	if not isRunning then return end
-	clickTextButton({ "เข้าใจแล้ว" })
-
-	local hrp = getRootPart()
-	local cf = getSpotCFrame(spot)
-	if not cf then
-		log("จุดที่ " .. idx .. " (" .. spot.ClassName .. ") หาตำแหน่งไม่ได้")
-		return
-	end
-
-	log("วาร์ปไปจุดที่ " .. idx .. ": " .. spot.Name)
-	hrp.CFrame = cf * CFrame.new(0, 2.5, -2.5)
-	task.wait(CONFIG.WarpDelay)
-	if not isRunning then return end
-
-	local prompt = spot:FindFirstChildWhichIsA("ProximityPrompt", true)
-	if prompt then
-		log("สั่งเปิด ProximityPrompt: " .. prompt.Name)
-		pcall(function()
-			if typeof(fireproximityprompt) == "function" then
-				fireproximityprompt(prompt)
-			end
-		end)
-	end
-
-	task.wait(0.8)
-	solveLockbox()
-	task.wait(0.5)
-	solveDigHunt()
-end
-
 local function mainLoop()
 	log("เริ่มลูปทำงาน")
 	while isRunning do
-		clickTextButton({ "เข้าใจแล้ว", "ลุยต่อ", "เริ่มลุย", "ตกลง", "ออกจาก" })
+		clickAnyButtonWithText({ "เข้าใจแล้ว", "ลุยต่อ", "เริ่มลุย", "ตกลง" })
 
-		local spots = workspace:FindFirstChild("JungleSpots")
-		if not spots then
-			log("ไม่พบ workspace.JungleSpots")
-			task.wait(2)
+		local lockGui = playerGui:FindFirstChild("LockboxGui")
+		local lockRoot = lockGui and lockGui:FindFirstChild("Root")
+		if lockRoot and lockRoot.Visible then
+			dumpLockboxTree(lockGui)
+			clickAnyButtonWithText({ "ดันสลัก" })
+			task.wait(0.25)
 		else
-			local children = spots:GetChildren()
-			log("จำนวน JungleSpots: " .. tostring(#children))
-			for i, spot in ipairs(children) do
-				if not isRunning then break end
-				if spot.Parent then
-					visitSpot(spot, i)
-					task.wait(0.5)
+			local spots = workspace:FindFirstChild("JungleSpots")
+			if spots then
+				for i, spot in ipairs(spots:GetChildren()) do
+					if not isRunning then break end
+					local cf = getSpotCFrame(spot)
+					if cf then
+						local hrp = getRootPart()
+						log("วาร์ปไปจุดที่ " .. i .. " (" .. spot.Name .. ") พิกัด: " .. tostring(cf.Position))
+						hrp.CFrame = cf * CFrame.new(0, 2.5, -2.5)
+						task.wait(0.35)
+						log("ตำแหน่งตัวละครหลังวาร์ป: " .. tostring(hrp.Position))
+
+						local prompt = spot:FindFirstChildWhichIsA("ProximityPrompt", true)
+						if prompt and typeof(fireproximityprompt) == "function" then
+							pcall(function() fireproximityprompt(prompt) end)
+						end
+						task.wait(1.0)
+						if lockRoot and lockRoot.Visible then break end
+					end
 				end
 			end
 		end
-		task.wait(0.5)
+		task.wait(0.3)
 	end
 	log("หยุดลูปทำงาน")
 end
