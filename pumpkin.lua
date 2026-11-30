@@ -4,18 +4,19 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
-local SPAWN_POS = Vector3.new(-519.288574, 4.99802494, 155.247192)
-local SPAWN_CFRAME = CFrame.lookAt(SPAWN_POS, SPAWN_POS + Vector3.new(0, 0, -1))
+local FARM_POS = Vector3.new(-519.288574, 4.99802494, 155.247192)
+local FARM_CFRAME = CFrame.lookAt(FARM_POS, FARM_POS + Vector3.new(0, 0, -1))
 
 local CONFIG = {
 	LoopDelay = 0.02,
 	HitCooldown = 0.55,
 	ZonePadding = 7,
-	CellClickDelay = 1.15,
+	CellClickDelay = 1.05,
 	MaxClicksPerBoard = 7,
-	KeyHold = 0.04,
-	WarpRetryDelay = 0.8,
-	PressEDelay = 0.45,
+	KeyHold = 0.035,
+	HoldEDuration = 0.85, -- กด E ค้างเพื่อเข้ามินิเกม
+	ClaimItemWait = 1.0,  -- หลังวาร์ปกลับ รอ 1 วินาทีให้ของเข้าตัวก่อนเริ่มรอบใหม่
+	WarpRetryDelay = 0.9,
 	ArriveDistance = 8,
 }
 
@@ -23,8 +24,8 @@ local isRunning = false
 local farmThread = nil
 local lastHitTime = 0
 local lastWarpAttempt = 0
-local lastEPressAttempt = 0
-local wasInMinigame = false
+local lastHoldEAttempt = 0
+local didMinigameInCycle = false
 
 local triedInBoard = {}
 local cellTag = {}
@@ -43,18 +44,18 @@ local function getCharAndHRP()
 	return char, hrp
 end
 
-local function isNearSpawn(hrp)
+local function isNearFarmSpot(hrp)
 	if not hrp then return false end
-	return (hrp.Position - SPAWN_POS).Magnitude <= CONFIG.ArriveDistance
+	return (hrp.Position - FARM_POS).Magnitude <= CONFIG.ArriveDistance
 end
 
-local function forceTeleportToSpawn(reason)
+local function warpToFarmSpot(reason)
 	local char, hrp = getCharAndHRP()
 	if not char or not hrp then return false end
 	if (os.clock() - lastWarpAttempt) < CONFIG.WarpRetryDelay then return false end
 
 	lastWarpAttempt = os.clock()
-	log("วาร์ปไปจุดเกิด (" .. tostring(reason) .. ")")
+	log("วาร์ปไปพิกัด (" .. tostring(reason) .. ")")
 
 	pcall(function()
 		local hum = char:FindFirstChildOfClass("Humanoid")
@@ -67,19 +68,19 @@ local function forceTeleportToSpawn(reason)
 		end
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		char:PivotTo(SPAWN_CFRAME)
-		hrp.CFrame = SPAWN_CFRAME
+		char:PivotTo(FARM_CFRAME)
+		hrp.CFrame = FARM_CFRAME
 	end)
 
 	return true
 end
 
-local function pressKey(keyCode, label)
-	log("กดปุ่ม: " .. tostring(label))
+local function holdKeyE(duration)
+	log(string.format("กด E ค้าง (%.2f วิ)", duration))
 	pcall(function()
-		VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
-		task.wait(CONFIG.KeyHold)
-		VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+		task.wait(duration)
+		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
 	end)
 end
 
@@ -410,8 +411,8 @@ local function stepDigHunt()
 				return true
 			elseif txt:find("ตกลง", 1, true) or txt:find("เข้าใจแล้ว", 1, true) then
 				triggerClick(d, txt)
-				wasInMinigame = true
-				task.wait(0.5)
+				didMinigameInCycle = true
+				task.wait(0.45)
 				return true
 			end
 		end
@@ -440,8 +441,8 @@ local function stepDigHunt()
 			task.wait(CONFIG.CellClickDelay)
 			return true
 		else
-			wasInMinigame = true
-			task.wait(0.4)
+			didMinigameInCycle = true
+			task.wait(0.35)
 			return true
 		end
 	end
@@ -464,29 +465,35 @@ local function isAnyMinigameActive()
 end
 
 local function runLoop()
-	log("เริ่มทำงาน")
-	wasInMinigame = false
+	log("เริ่มทำงานโหมดออโต้วนลูปเต็มรูปแบบ")
+	didMinigameInCycle = false
 
 	while isRunning do
 		local activeMinigame = isAnyMinigameActive()
 
 		if activeMinigame then
-			wasInMinigame = true
+			didMinigameInCycle = true
 			stepDigHunt()
 			stepSearchMinigame()
 		else
 			local _, hrp = getCharAndHRP()
 			if hrp then
-				if not isNearSpawn(hrp) then
-					forceTeleportToSpawn(wasInMinigame and "จบมินิเกม" or "ไปจุดเริ่มต้น")
-					task.wait(CONFIG.PressEDelay)
+				-- หากเพิ่งเล่นจบมินิเกม ให้วาร์ปกลับพิกัดทันทีแล้วรอ 1 วิให้ของเข้าตัว
+				if didMinigameInCycle then
+					didMinigameInCycle = false
+					warpToFarmSpot("จบมินิเกม -> กลับรับของ")
+					log("รอ " .. tostring(CONFIG.ClaimItemWait) .. " วิ ให้ของเข้าตัว...")
+					task.wait(CONFIG.ClaimItemWait)
+				elseif not isNearFarmSpot(hrp) then
+					warpToFarmSpot("ไปจุดฟาร์ม")
+					task.wait(0.25)
 				end
 
-				if isRunning and not isAnyMinigameActive() and (os.clock() - lastEPressAttempt) >= 1.1 then
-					lastEPressAttempt = os.clock()
-					pressKey(Enum.KeyCode.E, "E")
-					wasInMinigame = false
-					task.wait(0.4)
+				-- กด E ค้างเพื่อเข้ามินิเกมรอบถัดไป
+				if isRunning and not isAnyMinigameActive() and (os.clock() - lastHoldEAttempt) >= 1.2 then
+					lastHoldEAttempt = os.clock()
+					holdKeyE(CONFIG.HoldEDuration)
+					task.wait(0.35)
 				end
 			else
 				task.wait(0.3)
