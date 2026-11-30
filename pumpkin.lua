@@ -2,31 +2,19 @@ local Players = game:GetService("Players")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
 
 local CONFIG = {
-	WarpDelay = 0.6,
+	WarpDelay = 0.5,
 	ClickDelay = 0.16,
 	MaxWaitPerStage = 40,
-	DebugLog = true,
 }
 
 local isRunning = false
 local farmThread = nil
 
-local function logMsg(msg)
-	if CONFIG.DebugLog then
-		print("[AutoGrub] " .. tostring(msg))
-	end
-end
-
-local function getUiParent()
-	local target = nil
-	pcall(function()
-		if typeof(gethui) == "function" then
-			target = gethui()
-		end
-	end)
-	return target or player:WaitForChild("PlayerGui")
+local function log(msg)
+	print("[GrubBot] " .. tostring(msg))
 end
 
 local function getRootPart()
@@ -34,7 +22,7 @@ local function getRootPart()
 	return char:WaitForChild("HumanoidRootPart")
 end
 
-local function clickCenter(guiObj)
+local function clickGui(guiObj)
 	if not guiObj or not guiObj:IsA("GuiObject") or not guiObj.Visible then return false end
 	local pos = guiObj.AbsolutePosition
 	local size = guiObj.AbsoluteSize
@@ -57,12 +45,9 @@ local function clickCenter(guiObj)
 	return true
 end
 
-local function clickButtonByText(keywords)
-	local pGui = player:FindFirstChild("PlayerGui")
-	if not pGui then return false end
-
-	for _, gui in ipairs(pGui:GetChildren()) do
-		if gui:IsA("ScreenGui") and gui.Enabled and gui.Name ~= "AutoGrubToggleGui" then
+local function clickTextButton(keywords)
+	for _, gui in ipairs(playerGui:GetChildren()) do
+		if gui:IsA("ScreenGui") and gui.Enabled and gui.Name ~= "GrubBotGui" then
 			for _, desc in ipairs(gui:GetDescendants()) do
 				if desc:IsA("GuiButton") and desc.Visible then
 					local txt = (desc:IsA("TextButton") and desc.Text) or ""
@@ -70,10 +55,10 @@ local function clickButtonByText(keywords)
 						local lbl = desc:FindFirstChildWhichIsA("TextLabel", true)
 						if lbl then txt = lbl.Text end
 					end
-					for _, key in ipairs(keywords) do
-						if txt:find(key, 1, true) then
-							logMsg("กดปุ่ม: " .. txt)
-							clickCenter(desc)
+					for _, kw in ipairs(keywords) do
+						if txt:find(kw, 1, true) then
+							log("กดปุ่ม: " .. txt .. " (" .. desc:GetFullName() .. ")")
+							clickGui(desc)
 							task.wait(0.25)
 							return true
 						end
@@ -85,37 +70,22 @@ local function clickButtonByText(keywords)
 	return false
 end
 
-local function isMinigameOpen()
-	local pGui = player:FindFirstChild("PlayerGui")
-	if not pGui then return false end
-	for _, name in ipairs({ "LockboxGui", "DigHuntGui" }) do
-		local g = pGui:FindFirstChild(name)
-		local r = g and g:FindFirstChild("Root")
-		if r and r.Visible then
-			return true, name
-		end
-	end
-	return false
-end
-
 local function solveLockbox()
-	local pGui = player:FindFirstChild("PlayerGui")
-	local lockGui = pGui and pGui:FindFirstChild("LockboxGui")
+	local lockGui = playerGui:FindFirstChild("LockboxGui")
 	local root = lockGui and lockGui:FindFirstChild("Root")
 	if not root or not root.Visible then return end
 
-	logMsg("เริ่มด่าน 1: LockboxGui")
-	local startTime = os.clock()
-	while isRunning and root.Visible and (os.clock() - startTime) < CONFIG.MaxWaitPerStage do
-		if clickButtonByText({ "ลุยต่อ", "ออกจาก", "ตกลง" }) then break end
-		clickButtonByText({ "ดันสลัก" })
+	log("เข้าด่าน 1 (LockboxGui)")
+	local t0 = os.clock()
+	while isRunning and root.Visible and (os.clock() - t0) < CONFIG.MaxWaitPerStage do
+		if clickTextButton({ "ลุยต่อ", "ตกลง", "ออกจาก" }) then break end
+		clickTextButton({ "ดันสลัก" })
 		task.wait(0.22)
 	end
 end
 
-local function getGridTiles()
-	local pGui = player:FindFirstChild("PlayerGui")
-	local digGui = pGui and pGui:FindFirstChild("DigHuntGui")
+local function getDigTiles()
+	local digGui = playerGui:FindFirstChild("DigHuntGui")
 	local root = digGui and digGui:FindFirstChild("Root")
 	if not root or not root.Visible then return {} end
 
@@ -123,7 +93,7 @@ local function getGridTiles()
 	for _, obj in ipairs(root:GetDescendants()) do
 		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Visible and obj.Active then
 			local sz = obj.AbsoluteSize
-			if sz.X >= 30 and sz.X <= 180 and sz.Y >= 30 and sz.Y <= 180 then
+			if sz.X >= 25 and sz.X <= 200 and sz.Y >= 25 and sz.Y <= 200 then
 				table.insert(tiles, obj)
 			end
 		end
@@ -139,29 +109,28 @@ local function getGridTiles()
 end
 
 local function solveDigHunt()
-	local pGui = player:FindFirstChild("PlayerGui")
-	local digGui = pGui and pGui:FindFirstChild("DigHuntGui")
+	local digGui = playerGui:FindFirstChild("DigHuntGui")
 	local root = digGui and digGui:FindFirstChild("Root")
 	if not root or not root.Visible then return end
 
-	logMsg("เริ่มด่าน 2: DigHuntGui")
-	local startTime = os.clock()
-	while isRunning and (os.clock() - startTime) < CONFIG.MaxWaitPerStage do
-		if clickButtonByText({ "ตกลง", "เข้าใจแล้ว" }) then
-			logMsg("ได้ของ / ปิดป๊อปอัปเรียบร้อย")
+	log("เข้าด่าน 2 (DigHuntGui)")
+	local t0 = os.clock()
+	while isRunning and (os.clock() - t0) < CONFIG.MaxWaitPerStage do
+		if clickTextButton({ "ตกลง", "เข้าใจแล้ว" }) then
+			log("จบด่าน 2 สำเร็จ")
 			return true
 		end
 
 		if root.Visible then
-			clickButtonByText({ "เริ่มลุย" })
-			local tiles = getGridTiles()
-			logMsg("จำนวนช่องที่เจอใน DigHuntGui: " .. tostring(#tiles))
+			clickTextButton({ "เริ่มลุย" })
+			local tiles = getDigTiles()
+			log("เจอปุ่มช่องขุด: " .. tostring(#tiles))
 			for _, tile in ipairs(tiles) do
-				if not isRunning or clickButtonByText({ "ตกลง", "เข้าใจแล้ว" }) then
+				if not isRunning or clickTextButton({ "ตกลง", "เข้าใจแล้ว" }) then
 					return true
 				end
 				if tile.Parent and tile.Visible and tile.Active then
-					clickCenter(tile)
+					clickGui(tile)
 					task.wait(CONFIG.ClickDelay)
 				end
 			end
@@ -171,30 +140,30 @@ local function solveDigHunt()
 	return false
 end
 
-local function farmSpot(spot, index)
+local function visitSpot(spot, idx)
 	if not isRunning then return end
 	local hrp = getRootPart()
-	local targetPart = spot:IsA("BasePart") and spot or spot:FindFirstChildWhichIsA("BasePart", true)
-	if not targetPart then
-		logMsg("จุดที่ " .. index .. " ไม่มี BasePart")
+	local part = spot:IsA("BasePart") and spot or spot:FindFirstChildWhichIsA("BasePart", true)
+	if not part then
+		log("จุดที่ " .. idx .. " ไม่มี BasePart")
 		return
 	end
 
-	logMsg("วาร์ปไปจุดที่ " .. index .. " (" .. spot.Name .. ")")
-	hrp.CFrame = targetPart.CFrame * CFrame.new(0, 2.5, -2.5)
+	log("วาร์ปไปจุดที่ " .. idx .. ": " .. spot.Name)
+	hrp.CFrame = part.CFrame * CFrame.new(0, 2.5, -2.5)
 	task.wait(CONFIG.WarpDelay)
 	if not isRunning then return end
 
 	local prompt = spot:FindFirstChildWhichIsA("ProximityPrompt", true)
 	if prompt then
-		logMsg("สั่งเปิด ProximityPrompt: " .. prompt.Name)
+		log("สั่งเปิด ProximityPrompt: " .. prompt.Name)
 		pcall(function()
 			if typeof(fireproximityprompt) == "function" then
 				fireproximityprompt(prompt)
 			end
 		end)
 	else
-		logMsg("จุดที่ " .. index .. " ไม่มี ProximityPrompt")
+		log("จุดที่ " .. idx .. " ไม่มี ProximityPrompt")
 	end
 
 	task.wait(0.8)
@@ -203,81 +172,72 @@ local function farmSpot(spot, index)
 	solveDigHunt()
 end
 
-local function farmLoop()
-	logMsg("เริ่มลูปออโต้กรุ")
+local function mainLoop()
+	log("เริ่มลูปทำงาน")
 	while isRunning do
-		clickButtonByText({ "ลุยต่อ", "เริ่มลุย", "ตกลง", "เข้าใจแล้ว", "ออกจาก" })
+		clickTextButton({ "ลุยต่อ", "เริ่มลุย", "ตกลง", "เข้าใจแล้ว", "ออกจาก" })
 
-		local opened, openName = isMinigameOpen()
-		if opened then
-			logMsg("พบมินิเกมเปิดอยู่: " .. tostring(openName))
-			solveLockbox()
-			solveDigHunt()
+		local spots = workspace:FindFirstChild("JungleSpots")
+		if not spots then
+			log("ไม่พบ workspace.JungleSpots")
+			task.wait(2)
 		else
-			local spotsFolder = workspace:FindFirstChild("JungleSpots")
-			if not spotsFolder then
-				logMsg("ไม่พบ workspace.JungleSpots")
-				task.wait(2)
-			else
-				local list = spotsFolder:GetChildren()
-				logMsg("พบ JungleSpots จำนวน: " .. tostring(#list))
-				for i, spot in ipairs(list) do
-					if not isRunning then break end
-					if spot.Parent then
-						farmSpot(spot, i)
-						task.wait(0.5)
-					end
+			local children = spots:GetChildren()
+			log("จำนวน JungleSpots: " .. tostring(#children))
+			for i, spot in ipairs(children) do
+				if not isRunning then break end
+				if spot.Parent then
+					visitSpot(spot, i)
+					task.wait(0.5)
 				end
 			end
 		end
 		task.wait(0.5)
 	end
-	logMsg("หยุดลูปออโต้กรุ")
+	log("หยุดลูปทำงาน")
 end
 
-local uiParent = getUiParent()
-local oldGui = uiParent:FindFirstChild("AutoGrubToggleGui")
-if oldGui then oldGui:Destroy() end
+-- สร้างปุ่มเปิด/ปิดใน PlayerGui
+local old = playerGui:FindFirstChild("GrubBotGui")
+if old then old:Destroy() end
 
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "AutoGrubToggleGui"
-screenGui.ResetOnSpawn = false
-screenGui.DisplayOrder = 9999
-screenGui.Parent = uiParent
+local sg = Instance.new("ScreenGui")
+sg.Name = "GrubBotGui"
+sg.ResetOnSpawn = false
+sg.DisplayOrder = 999999
+sg.Parent = playerGui
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(180, 48)
-panel.Position = UDim2.new(0.5, -90, 0.1, 0)
-panel.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+panel.Size = UDim2.fromOffset(180, 46)
+panel.Position = UDim2.new(0.5, -90, 0.06, 0)
+panel.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 panel.BorderSizePixel = 0
 panel.Active = true
 panel.Draggable = true
-panel.Parent = screenGui
+panel.Parent = sg
 
-local toggleBtn = Instance.new("TextButton")
-toggleBtn.Size = UDim2.new(1, -10, 1, -10)
-toggleBtn.Position = UDim2.fromOffset(5, 5)
-toggleBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
-toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-toggleBtn.Font = Enum.Font.GothamBold
-toggleBtn.TextSize = 14
-toggleBtn.Text = "ออโต้กรุ: ปิด"
-toggleBtn.Parent = panel
+local btn = Instance.new("TextButton")
+btn.Size = UDim2.new(1, -10, 1, -10)
+btn.Position = UDim2.fromOffset(5, 5)
+btn.BackgroundColor3 = Color3.fromRGB(200, 55, 55)
+btn.TextColor3 = Color3.new(1, 1, 1)
+btn.Font = Enum.Font.GothamBold
+btn.TextSize = 14
+btn.Text = "ออโต้กรุ: ปิด"
+btn.Parent = panel
 
-local function setState(state)
-	isRunning = state
+btn.MouseButton1Click:Connect(function()
+	isRunning = not isRunning
 	if isRunning then
-		toggleBtn.Text = "ออโต้กรุ: เปิด"
-		toggleBtn.BackgroundColor3 = Color3.fromRGB(40, 170, 90)
+		btn.Text = "ออโต้กรุ: เปิด"
+		btn.BackgroundColor3 = Color3.fromRGB(45, 170, 90)
 		if not farmThread or coroutine.status(farmThread) == "dead" then
-			farmThread = task.spawn(farmLoop)
+			farmThread = task.spawn(mainLoop)
 		end
 	else
-		toggleBtn.Text = "ออโต้กรุ: ปิด"
-		toggleBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+		btn.Text = "ออโต้กรุ: ปิด"
+		btn.BackgroundColor3 = Color3.fromRGB(200, 55, 55)
 	end
-end
-
-toggleBtn.MouseButton1Click:Connect(function()
-	setState(not isRunning)
 end)
+
+log("พร้อมใช้งาน กดปุ่มเพื่อเปิด/ปิด")
