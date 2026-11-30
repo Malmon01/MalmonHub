@@ -1,5 +1,5 @@
 local Players = game:GetService("Players")
-local UserInputService = game:GetService("UserInputManager")
+local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local player = Players.LocalPlayer
@@ -28,16 +28,20 @@ local function clickGuiCenter(guiObj)
 
 	local x = pos.X + (size.X * 0.5)
 	local y = pos.Y + (size.Y * 0.5)
-	VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
-	task.wait(0.04)
-	VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+	pcall(function()
+		VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+		task.wait(0.04)
+		VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+	end)
 	return true
 end
 
 local function pressSpace()
-	VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
-	task.wait(0.05)
-	VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+		task.wait(0.05)
+		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+	end)
 end
 
 local function handleRewardModal()
@@ -161,7 +165,11 @@ local function farmSpot(spot)
 
 	local prompt = spot:FindFirstChildWhichIsA("ProximityPrompt", true)
 	if prompt then
-		fireproximityprompt(prompt)
+		if typeof(fireproximityprompt) == "function" then
+			fireproximityprompt(prompt)
+		else
+			warn("Executor นี้ไม่รองรับ fireproximityprompt")
+		end
 	end
 
 	task.wait(0.6)
@@ -189,10 +197,15 @@ local function farmLoop()
 	end
 end
 
--- [[ สร้างปุ่มเปิด/ปิด ลากย้ายได้ ]]
+-- ลบปุ่มเก่าถ้าเคยรันซ้ำ
+local oldGui = playerGui:FindFirstChild("AutoGrubToggleGui")
+if oldGui then oldGui:Destroy() end
+
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "AutoGrubToggleGui"
 screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 999
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = playerGui
 
 local panel = Instance.new("Frame")
@@ -201,47 +214,4 @@ panel.Position = UDim2.new(0.5, -90, 0.08, 0)
 panel.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
 panel.BorderSizePixel = 0
 panel.Active = true
-panel.Draggable = true
-panel.Parent = screenGui
-
-local corner = Instance.new("UICorner")
-corner.CornerRadius = UDim.new(0, 10)
-corner.Parent = panel
-
-local toggleBtn = Instance.new("TextButton")
-toggleBtn.Size = UDim2.new(1, -12, 1, -12)
-toggleBtn.Position = UDim2.fromOffset(6, 6)
-toggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 55)
-toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-toggleBtn.Font = Enum.Font.GothamBold
-toggleBtn.TextSize = 14
-toggleBtn.Text = "ออโต้กรุ: ปิด"
-toggleBtn.Parent = panel
-
-local btnCorner = Instance.new("UICorner")
-btnCorner.CornerRadius = UDim.new(0, 8)
-btnCorner.Parent = toggleBtn
-
-local function updateToggleState(state)
-	isRunning = state
-	if isRunning then
-		toggleBtn.Text = "ออโต้กรุ: เปิด"
-		toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 95)
-		if not farmThread or coroutine.status(farmThread) == "dead" then
-			farmThread = task.spawn(farmLoop)
-		end
-	else
-		toggleBtn.Text = "ออโต้กรุ: ปิด"
-		toggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 55)
-	end
-end
-
-toggleBtn.MouseButton1Click:Connect(function()
-	updateToggleState(not isRunning)
-end)
-
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if not gameProcessed and input.KeyCode == CONFIG.ToggleKey then
-		updateToggleState(not isRunning)
-	end
-end)
+panel
