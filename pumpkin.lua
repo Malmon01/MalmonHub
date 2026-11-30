@@ -5,8 +5,8 @@ local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
 local CONFIG = {
-	LoopDelay = 0.04,        -- เช็กถี่พอสมควรเพื่อจับจังหวะเส้นขีดผ่านแถบเป้าหมาย
-	HitCooldown = 0.45,      -- หลังกดติด 1 ครั้ง ให้รอก่อนกดรอบถัดไปกันกดเบิ้ลช่องเดิม
+	LoopDelay = 0.03,
+	HitCooldown = 0.45,
 	CellClickDelay = 0.45,
 	KeyHold = 0.04,
 }
@@ -14,6 +14,7 @@ local CONFIG = {
 local isRunning = false
 local farmThread = nil
 local lastHitTime = 0
+local lastDebugLog = 0
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
@@ -21,7 +22,14 @@ end
 
 local function isActuallyVisible(guiObj)
 	if not guiObj or not guiObj:IsA("GuiObject") then return false end
-	if guiObj.AbsoluteSize.X <= 0 or guiObj.AbsoluteSize.Y <= 0 then return false end
+	if guiObj.AbsoluteSize.X <= 4 or guiObj.AbsoluteSize.Y <= 4 then return false end
+
+	-- กรองออบเจกต์ที่หลุดออกนอกจอ (1280x720)
+	local pos = guiObj.AbsolutePosition
+	local sz = guiObj.AbsoluteSize
+	if pos.X + sz.X < 0 or pos.X > 1600 or pos.Y + sz.Y < 0 or pos.Y > 1000 then
+		return false
+	end
 
 	local curr = guiObj
 	while curr and curr ~= playerGui do
@@ -67,63 +75,59 @@ local function triggerClick(btn, label)
 	return true
 end
 
-local function findPryButton(gui)
-	for _, d in ipairs(gui:GetDescendants()) do
-		if d:IsA("GuiButton") and isActuallyVisible(d) and d:IsA("TextButton") then
-			if d.Text:find("ดันสลัก", 1, true) then
-				return d
-			end
+-- เช็กเฉพาะว่าหน้าไขกุญแจกำลังเปิดอยู่จริงหรือไม่ (ดูจากปุ่ม ดันสลัก! ที่มองเห็นบนจอ)
+local function findActivePryButton(digGui)
+	for _, d in ipairs(digGui:GetDescendants()) do
+		if d:IsA("TextButton") and d.Text:find("ดันสลัก", 1, true) and isActuallyVisible(d) then
+			return d
 		end
 	end
 	return nil
 end
 
--- ค้นหาคอลัมน์ช่อง 1-5 (ขนาดราว 110x250) ที่กำลังมีแถบเป้าหมายและเส้นขีด Visible อยู่ข้างใน
-local function isNeedleAlignedInActiveColumn(gui)
-	local columns = {}
-	for _, d in ipairs(gui:GetDescendants()) do
-		if d:IsA("Frame") and isActuallyVisible(d) then
+-- ค้นหาแถบสีขาว (เส้นขีดบาง) และโซนเป้าหมาย (แถบหนาในกรอบเกม)
+local function checkAlignment(digGui)
+	local candidates = {}
+	for _, d in ipairs(digGui:GetDescendants()) do
+		if d:IsA("GuiObject") and not d:IsA("TextLabel") and not d:IsA("TextButton") and isActuallyVisible(d) then
+			local px, py = d.AbsolutePosition.X, d.AbsolutePosition.Y
 			local sx, sy = d.AbsoluteSize.X, d.AbsoluteSize.Y
-			if sx >= 95 and sx <= 130 and sy >= 200 and sy <= 290 then
-				table.insert(columns, d)
+			-- อยู่บริเวณกึ่งกลางจอโซนมินิเกมไขกุญแจ
+			if px >= 300 and px <= 950 and py >= 180 and py <= 460 and sx >= 50 and sx <= 200 then
+				table.insert(candidates, { obj = d, x = px, y = py, w = sx, h = sy })
 			end
 		end
 	end
 
-	-- เรียงคอลัมน์จากซ้ายไปขวา
-	table.sort(columns, function(a, b)
-		return a.AbsolutePosition.X < b.AbsolutePosition.X
-	end)
+	local thinBar = nil
+	local zoneBar = nil
 
-	for _, col in ipairs(columns) do
-		local colMinX = col.AbsolutePosition.X - 4
-		local colMaxX = col.AbsolutePosition.X + col.AbsoluteSize.X + 4
-
-		local targetZone = nil
-		local needleBar = nil
-
-		for _, child in ipairs(col:GetDescendants()) do
-			if child:IsA("GuiObject") and isActuallyVisible(child) then
-				local px = child.AbsolutePosition.X
-				local sx, sy = child.AbsoluteSize.X, child.AbsoluteSize.Y
-				if px >= colMinX and px <= colMaxX and sx >= 50 then
-					-- เส้นขีดมักบางมาก (sy <= 12) ส่วนแถบเป้าหมายหนากว่า (sy > 12)
-					if sy <= 12 then
-						needleBar = child
-					elseif sy > 12 and sy < 120 then
-						targetZone = child
-					end
-				end
+	for _, c in ipairs(candidates) do
+		if c.h <= 14 then
+			-- ถ้ามีเส้นบางหลายอัน ให้เลือกอันที่เปลี่ยนตำแหน่งแกน Y (เส้นขีดวิ่ง)
+			if not thinBar or c.h < thinBar.h then
+				thinBar = c
+			end
+		elseif c.h > 14 and c.h <= 140 then
+			if not zoneBar or c.h < zoneBar.h then
+				zoneBar = c
 			end
 		end
+	end
 
-		if targetZone and needleBar then
-			local nCenterY = needleBar.AbsolutePosition.Y + (needleBar.AbsoluteSize.Y * 0.5)
-			local zTop = targetZone.AbsolutePosition.Y - 3
-			local zBot = targetZone.AbsolutePosition.Y + targetZone.AbsoluteSize.Y + 3
-			if nCenterY >= zTop and nCenterY <= zBot then
-				return true, string.format("เส้น Y=%.0f ตรงแถบ [%.0f..%.0f]", nCenterY, zTop, zBot)
-			end
+	if os.clock() - lastDebugLog >= 0.6 then
+		lastDebugLog = os.clock()
+		local tInfo = thinBar and string.format("ขีด(%.0f,%.0f %.0fx%.0f)", thinBar.x, thinBar.y, thinBar.w, thinBar.h) or "ขีด=nil"
+		local zInfo = zoneBar and string.format("โซน(%.0f,%.0f %.0fx%.0f)", zoneBar.x, zoneBar.y, zoneBar.w, zoneBar.h) or "โซน=nil"
+		log(tInfo .. " | " .. zInfo)
+	end
+
+	if thinBar and zoneBar then
+		local barCenterY = thinBar.y + (thinBar.h * 0.5)
+		local topY = zoneBar.y - 4
+		local botY = zoneBar.y + zoneBar.h + 4
+		if barCenterY >= topY and barCenterY <= botY then
+			return true, string.format("ขีดY=%.0f อยู่ในโซน [%.0f..%.0f]", barCenterY, topY, botY)
 		end
 	end
 
@@ -152,14 +156,13 @@ local function stepDigHunt()
 	local gui = playerGui:FindFirstChild("DigHuntGui")
 	if not gui or not gui.Enabled then return false end
 
-	-- 1. หน้าไขกุญแจ: รอจนเส้นขีดอยู่ตรงแถบเป้าหมายก่อนค่อยกด
-	local pryBtn = findPryButton(gui)
+	local pryBtn = findActivePryButton(gui)
 	if pryBtn then
 		if (os.clock() - lastHitTime) >= CONFIG.HitCooldown then
-			local aligned, info = isNeedleAlignedInActiveColumn(gui)
-			if aligned then
+			local hit, detail = checkAlignment(gui)
+			if hit then
 				lastHitTime = os.clock()
-				log("ตรงจังหวะ! (" .. tostring(info) .. ")")
+				log("ตรงโซน! " .. tostring(detail))
 				triggerClick(pryBtn, "ดันสลัก!")
 				pressKey(Enum.KeyCode.Space, "Space")
 			end
@@ -167,7 +170,6 @@ local function stepDigHunt()
 		return true
 	end
 
-	-- 2. ปุ่มดำเนินการต่อ / เริ่มขุด / ตกลง
 	for _, d in ipairs(gui:GetDescendants()) do
 		if d:IsA("GuiButton") and isActuallyVisible(d) then
 			local txt = (d:IsA("TextButton") and d.Text) or ""
@@ -187,7 +189,6 @@ local function stepDigHunt()
 		end
 	end
 
-	-- 3. กระดาน Cell1 - Cell35
 	local foundCells = {}
 	for _, d in ipairs(gui:GetDescendants()) do
 		if d:IsA("GuiButton") and isActuallyVisible(d) then
@@ -210,7 +211,7 @@ local function stepDigHunt()
 end
 
 local function runLoop()
-	log("เริ่มทำงาน (โหมดจับจังหวะแถบเป้าหมาย)")
+	log("เริ่มทำงาน")
 	local lastIdleLog = 0
 	while isRunning do
 		local acted = stepDigHunt() or stepSearchMinigame()
