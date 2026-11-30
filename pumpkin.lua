@@ -5,8 +5,8 @@ local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
 local CONFIG = {
-	LoopDelay = 0.3,
-	LockPickDelay = 0.85, -- ปรับเพิ่มได้ถ้ายังรัวเร็วไป (เช่น 0.9 - 1.2)
+	LoopDelay = 0.25,
+	LockPickDelay = 1.05, -- ปรับเพิ่ม/ลดตามความเร็วเข็ม (แนะนำ 0.9 - 1.3)
 	CellClickDelay = 0.45,
 	KeyHold = 0.04,
 }
@@ -53,6 +53,8 @@ local function triggerClick(btn, label)
 	pcall(function()
 		if typeof(firesignal) == "function" then
 			firesignal(btn.MouseButton1Click)
+			firesignal(btn.MouseButton1Down)
+			firesignal(btn.MouseButton1Up)
 			firesignal(btn.Activated)
 		end
 	end)
@@ -66,7 +68,28 @@ local function triggerClick(btn, label)
 	return true
 end
 
-local function hasLockPickActive(gui)
+local function scanDigHuntChildren()
+	local digGui = playerGui:FindFirstChild("DigHuntGui")
+	if not digGui then
+		log("ไม่พบ DigHuntGui")
+		return
+	end
+	log("=== สแกน DigHuntGui (Enabled=" .. tostring(digGui.Enabled) .. ") ===")
+	for i, d in ipairs(digGui:GetDescendants()) do
+		if d:IsA("GuiObject") and i <= 90 then
+			local txt = ""
+			if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+				txt = " Txt='" .. tostring(d.Text):gsub("\n", " ") .. "'"
+			end
+			log(string.format("  %s [%s] Vis=%s Pos=%.0f,%.0f Sz=%.0fx%.0f%s",
+				d.Name, d.ClassName, tostring(isActuallyVisible(d)),
+				d.AbsolutePosition.X, d.AbsolutePosition.Y,
+				d.AbsoluteSize.X, d.AbsoluteSize.Y, txt))
+		end
+	end
+end
+
+local function findPryButton(gui)
 	for _, d in ipairs(gui:GetDescendants()) do
 		if d:IsA("GuiButton") and isActuallyVisible(d) and d:IsA("TextButton") then
 			if d.Text:find("ดันสลัก", 1, true) then
@@ -99,8 +122,7 @@ local function stepDigHunt()
 	local gui = playerGui:FindFirstChild("DigHuntGui")
 	if not gui or not gui.Enabled then return false end
 
-	-- 1. ถ้าอยู่ในหน้าไขกุญแจ ให้กดแบบเว้นจังหวะตาม LockPickDelay
-	local pryBtn = hasLockPickActive(gui)
+	local pryBtn = findPryButton(gui)
 	if pryBtn then
 		triggerClick(pryBtn, "ดันสลัก!")
 		pressKey(Enum.KeyCode.Space, "Space")
@@ -108,7 +130,6 @@ local function stepDigHunt()
 		return true
 	end
 
-	-- 2. ปุ่มดำเนินการต่อ / เริ่มขุด / ปิดหน้าต่าง (กดครั้งเดียวแล้วรอ)
 	for _, d in ipairs(gui:GetDescendants()) do
 		if d:IsA("GuiButton") and isActuallyVisible(d) then
 			local txt = (d:IsA("TextButton") and d.Text) or ""
@@ -128,7 +149,6 @@ local function stepDigHunt()
 		end
 	end
 
-	-- 3. ช่องกระดาน Cell1 - Cell35 (กดเว้นระยะไม่ให้รัวเกินไป)
 	local foundCells = {}
 	for _, d in ipairs(gui:GetDescendants()) do
 		if d:IsA("GuiButton") and isActuallyVisible(d) then
@@ -151,7 +171,7 @@ local function stepDigHunt()
 end
 
 local function runLoop()
-	log("เริ่มทำงาน (หน่วงไขกุญแจ: " .. tostring(CONFIG.LockPickDelay) .. " วิ)")
+	log("เริ่มทำงาน (LockPickDelay=" .. tostring(CONFIG.LockPickDelay) .. " วิ)")
 	local lastIdleLog = 0
 	while isRunning do
 		local acted = stepDigHunt() or stepSearchMinigame()
@@ -174,8 +194,8 @@ sg.DisplayOrder = 999999
 sg.Parent = playerGui
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(180, 46)
-panel.Position = UDim2.new(0.5, -90, 0.06, 0)
+panel.Size = UDim2.fromOffset(186, 84)
+panel.Position = UDim2.new(0.5, -93, 0.06, 0)
 panel.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 panel.BorderSizePixel = 0
 panel.Active = true
@@ -183,7 +203,7 @@ panel.Draggable = true
 panel.Parent = sg
 
 local btn = Instance.new("TextButton")
-btn.Size = UDim2.new(1, -10, 1, -10)
+btn.Size = UDim2.new(1, -10, 0, 36)
 btn.Position = UDim2.fromOffset(5, 5)
 btn.BackgroundColor3 = Color3.fromRGB(200, 55, 55)
 btn.TextColor3 = Color3.new(1, 1, 1)
@@ -191,6 +211,16 @@ btn.Font = Enum.Font.GothamBold
 btn.TextSize = 14
 btn.Text = "ออโต้กรุ: ปิด"
 btn.Parent = panel
+
+local scanBtn = Instance.new("TextButton")
+scanBtn.Size = UDim2.new(1, -10, 0, 32)
+scanBtn.Position = UDim2.fromOffset(5, 46)
+scanBtn.BackgroundColor3 = Color3.fromRGB(55, 105, 185)
+scanBtn.TextColor3 = Color3.new(1, 1, 1)
+scanBtn.Font = Enum.Font.GothamBold
+scanBtn.TextSize = 12
+scanBtn.Text = "สแกน DigHuntGui"
+scanBtn.Parent = panel
 
 btn.MouseButton1Click:Connect(function()
 	isRunning = not isRunning
@@ -206,4 +236,6 @@ btn.MouseButton1Click:Connect(function()
 	end
 end)
 
-log("พร้อมใช้งาน กดปุ่มเพื่อเปิด/ปิด")
+scanBtn.MouseButton1Click:Connect(scanDigHuntChildren)
+
+log("พร้อมใช้งาน กด ออโต้กรุ: เปิด หรือกด สแกน DigHuntGui ตอนเปิดหน้าไขกุญแจ")
