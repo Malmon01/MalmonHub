@@ -6,36 +6,81 @@ local playerGui = player:WaitForChild("PlayerGui")
 
 local isRunning = false
 local farmThread = nil
-local scannedOnce = false
+local copiedOnce = false
 
 local function log(msg)
 	print("[GrubBot] " .. tostring(msg))
 end
 
-local function scanAllVisibleUIs()
-	if scannedOnce then return end
-	scannedOnce = true
+local function copyToClipboard(text)
+	local ok = false
+	for _, fnName in ipairs({ "setclipboard", "toclipboard", "set_clipboard", "Clipboard.set" }) do
+		local fn = nil
+		pcall(function()
+			if fnName == "Clipboard.set" and Clipboard and typeof(Clipboard.set) == "function" then
+				fn = Clipboard.set
+			elseif typeof(getgenv) == "function" and typeof(getgenv()[fnName]) == "function" then
+				fn = getgenv()[fnName]
+			elseif typeof(_G[fnName]) == "function" then
+				fn = _G[fnName]
+			end
+		end)
+		if fn then
+			pcall(function()
+				fn(text)
+				ok = true
+			end)
+			if ok then break end
+		end
+	end
+	return ok
+end
 
-	log("=== สแกน ScreenGui ที่เปิดอยู่ ===")
+local function buildUiDumpText()
+	local lines = { "=== DUMP VISIBLE / RELEVANT UI ===" }
 	for _, g in ipairs(playerGui:GetChildren()) do
-		if g:IsA("ScreenGui") and g.Enabled then
-			log("GUI: " .. g.Name .. " | Children=" .. #g:GetChildren())
-			for _, d in ipairs(g:GetDescendants()) do
-				if d:IsA("GuiObject") and d.Visible then
-					local extra = ""
-					pcall(function()
-						if d:IsA("TextLabel") or d:IsA("TextButton") then
-							extra = " Text='" .. tostring(d.Text) .. "'"
+		if g:IsA("ScreenGui") and g.Name ~= "GrubBotGui" then
+			local gInfo = string.format("[ScreenGui] %s | Enabled=%s | Children=%d",
+				g.Name, tostring(g.Enabled), #g:GetChildren())
+			if g.Enabled or g.Name:lower():find("dig") or g.Name:lower():find("lock") or g.Name:lower():find("sian") then
+				table.insert(lines, gInfo)
+				local count = 0
+				for _, d in ipairs(g:GetDescendants()) do
+					if d:IsA("GuiObject") then
+						count += 1
+						if count <= 140 then
+							local txt = ""
+							pcall(function()
+								if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+									txt = " Text='" .. tostring(d.Text):gsub("\n", " ") .. "'"
+								end
+							end)
+							local pName = d.Parent and d.Parent.Name or "?"
+							table.insert(lines, string.format("  - %s (%s) P=%s Vis=%s Pos=%.0f,%.0f Sz=%.0fx%.0f%s",
+								d.Name, d.ClassName, pName, tostring(d.Visible),
+								d.AbsolutePosition.X, d.AbsolutePosition.Y,
+								d.AbsoluteSize.X, d.AbsoluteSize.Y, txt))
 						end
-					end)
-					if d:IsA("GuiButton") or extra ~= "" then
-						log("  -> " .. d.Name .. " [" .. d.ClassName .. "] Size=" .. math.floor(d.AbsoluteSize.X) .. "x" .. math.floor(d.AbsoluteSize.Y) .. extra)
 					end
 				end
 			end
 		end
 	end
-	log("=== จบการสแกน UI ===")
+	table.insert(lines, "=== END DUMP ===")
+	return table.concat(lines, "\n")
+end
+
+local function dumpAndCopyNow()
+	if copiedOnce then return end
+	local dumpStr = buildUiDumpText()
+	local copied = copyToClipboard(dumpStr)
+	copiedOnce = true
+	if copied then
+		log("สแกนและก็อปปี้ข้อมูล UI ลงคลิปบอร์ดเรียบร้อยแล้ว! กด Ctrl+V วางได้เลย")
+	else
+		log("Executor นี้ไม่รองรับฟังก์ชันคลิปบอร์ดอัตโนมัติ แต่พิมพ์ข้อมูลไว้ใน Console แล้ว")
+		print(dumpStr)
+	end
 end
 
 local function getRootPart()
@@ -115,12 +160,15 @@ local function mainLoop()
 
 		local lockGui = playerGui:FindFirstChild("LockboxGui")
 		local lockRoot = lockGui and lockGui:FindFirstChild("Root")
-		if lockRoot and lockRoot.Visible then
-			scanAllVisibleUIs()
+		local digGui = playerGui:FindFirstChild("DigHuntGui")
+		local digRoot = digGui and digGui:FindFirstChild("Root")
+
+		if (lockRoot and lockRoot.Visible) or (digRoot and digRoot.Visible) then
+			dumpAndCopyNow()
 		else
 			local spots = workspace:FindFirstChild("JungleSpots")
 			if spots then
-				for i, spot in ipairs(spots:GetChildren()) do
+				for _, spot in ipairs(spots:GetChildren()) do
 					if not isRunning then break end
 					local cf = getSpotCFrame(spot)
 					if cf then
@@ -133,7 +181,7 @@ local function mainLoop()
 							pcall(function() fireproximityprompt(prompt) end)
 						end
 						task.wait(1.0)
-						if lockRoot and lockRoot.Visible then break end
+						if (lockRoot and lockRoot.Visible) or (digRoot and digRoot.Visible) then break end
 					end
 				end
 			end
