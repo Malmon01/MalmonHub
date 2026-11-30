@@ -5,10 +5,11 @@ local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
 local CONFIG = {
-	LoopDelay = 0.04,
-	HitCooldown = 0.65, -- เว้นระยะหลังกดติด เพื่อรอให้ช่องถัดไป/สถานะนิ่งก่อน
-	CellClickDelay = 0.5,
-	KeyHold = 0.04,
+	LoopDelay = 0.02,
+	HitCooldown = 0.55,
+	ZonePadding = 7, -- เผื่อขอบโซนทองบน/ล่าง (px) ให้จับจังหวะทันช่องที่วิ่งไว
+	CellClickDelay = 0.45,
+	KeyHold = 0.035,
 }
 
 local isRunning = false
@@ -97,7 +98,6 @@ local function findActivePryButton(digGui)
 	return nil
 end
 
--- จับคู่เส้นขีดกับโซนเป้าหมายที่อยู่แนวแกน X เดียวกันเท่านั้น
 local function checkAlignmentSameColumn(digGui)
 	local thins = {}
 	local zones = {}
@@ -106,11 +106,11 @@ local function checkAlignmentSameColumn(digGui)
 		if d:IsA("GuiObject") and not d:IsA("TextLabel") and not d:IsA("TextButton") and isActuallyVisible(d) then
 			local px, py = d.AbsolutePosition.X, d.AbsolutePosition.Y
 			local sx, sy = d.AbsoluteSize.X, d.AbsoluteSize.Y
-			if px >= 300 and px <= 950 and py >= 180 and py <= 460 and sx >= 50 and sx <= 200 then
+			if px >= 300 and px <= 960 and py >= 180 and py <= 460 and sx >= 50 and sx <= 200 then
 				local item = { x = px, y = py, w = sx, h = sy }
 				if sy <= 14 then
 					table.insert(thins, item)
-				elseif sy > 14 and sy <= 120 then
+				elseif sy > 14 and sy <= 125 then
 					table.insert(zones, item)
 				end
 			end
@@ -122,9 +122,9 @@ local function checkAlignmentSameColumn(digGui)
 		local tCenterY = t.y + (t.h * 0.5)
 		for _, z in ipairs(zones) do
 			local zCenterX = z.x + (z.w * 0.5)
-			if math.abs(tCenterX - zCenterX) <= 25 then
-				local topY = z.y - 2
-				local botY = z.y + z.h + 2
+			if math.abs(tCenterX - zCenterX) <= 30 then
+				local topY = z.y - CONFIG.ZonePadding
+				local botY = z.y + z.h + CONFIG.ZonePadding
 				if tCenterY >= topY and tCenterY <= botY then
 					return true, string.format("X=%.0f ขีดY=%.0f ตรงโซน [%.0f..%.0f]", tCenterX, tCenterY, topY, botY)
 				end
