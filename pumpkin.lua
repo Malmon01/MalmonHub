@@ -1,5 +1,4 @@
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local player = Players.LocalPlayer
@@ -14,22 +13,23 @@ local CONFIG = {
 	CellClickDelay = 1.0,
 	MaxClicksPerBoard = 7,
 	KeyHold = 0.035,
-	HoldEDuration = 1.25,
+	HoldEDuration = 1.2,
 	ClaimItemWait = 1.0,
 
-	-- ขยับเข้าจุด Crypt แบบ tpwalk แล้วอยู่ข้างใต้เล็กน้อย
-	UnderOffsetY = -3.5,
-	MoveStepSpeed = 110,
-	ArriveDistance = 8,
-	MoveCooldown = 0.35,
+	-- ขยับแบบ tpwalk ไปใต้จุด Crypt
+	UnderOffsetY = -5.0,
+	MoveSpeed = 120,
+	ArriveDistance = 6.0,
+	StepCooldown = 0.03,
 }
 
 local isRunning = false
 local runToken = 0
 
 local lastHitTime = 0
-local lastMoveTime = 0
+local lastStepTime = 0
 local lastHoldETime = 0
+local lastWalkLogTime = 0
 local justFinishedMinigame = false
 
 local triedInBoard = {}
@@ -69,64 +69,71 @@ local function extractPosition(inst)
 	return nil
 end
 
--- ค้นหาตำแหน่ง Crypt ใน workspace.JungleSpots ให้แม่นที่สุด
-local function findCryptTargetPos()
+local function findCryptUnderTarget()
 	local jungleSpots = workspace:FindFirstChild("JungleSpots")
-	if not jungleSpots then
-		return FALLBACK_POS, "Fallback"
-	end
+	if jungleSpots then
+		for _, spot in ipairs(jungleSpots:GetChildren()) do
+			local cryptObj = spot:FindFirstChild("Crypt")
+			if cryptObj then
+				local basePos = extractPosition(spot:FindFirstChild("Part"))
+					or extractPosition(cryptObj)
+					or extractPosition(spot)
+				if basePos then
+					return basePos + Vector3.new(0, CONFIG.UnderOffsetY, 0), spot:GetFullName() .. " -> Crypt"
+				end
+			end
+		end
 
-	for _, spot in ipairs(jungleSpots:GetChildren()) do
-		local cryptObj = spot:FindFirstChild("Crypt")
-		if cryptObj then
-			local pos = extractPosition(cryptObj) or extractPosition(spot)
-			if pos then
-				return pos, spot:GetFullName() .. " -> Crypt"
+		for _, desc in ipairs(jungleSpots:GetDescendants()) do
+			if desc.Name == "Crypt" then
+				local basePos = extractPosition(desc.Parent and desc.Parent:FindFirstChild("Part"))
+					or extractPosition(desc)
+					or extractPosition(desc.Parent)
+				if basePos then
+					return basePos + Vector3.new(0, CONFIG.UnderOffsetY, 0), desc:GetFullName()
+				end
 			end
 		end
 	end
 
-	for _, desc in ipairs(jungleSpots:GetDescendants()) do
-		if desc.Name == "Crypt" then
-			local pos = extractPosition(desc) or extractPosition(desc.Parent)
-			if pos then
-				return pos, desc:GetFullName()
-			end
-		end
-	end
-
-	return FALLBACK_POS, "Fallback"
+	return FALLBACK_POS + Vector3.new(0, CONFIG.UnderOffsetY, 0), "Fallback"
 end
 
-local function setCharNoClip(char, state)
+local function setNoClip(char, enabled)
 	if not char then return end
 	for _, obj in ipairs(char:GetDescendants()) do
 		if obj:IsA("BasePart") then
 			pcall(function()
-				obj.CanCollide = not state
+				obj.CanCollide = not enabled
 			end)
 		end
 	end
 end
 
-local function tpWalkToUnderCrypt(reason, token)
+local function stepTpWalkToUnderCrypt(reason, targetPos, sourceName)
 	local char, hrp = getCharAndHRP()
 	if not char or not hrp then return false end
 
-	local basePos, sourceName = findCryptTargetPos()
-	local targetPos = basePos + Vector3.new(0, CONFIG.UnderOffsetY, 0)
-	local dist = (hrp.Position - targetPos).Magnitude
-
+	local toTarget = targetPos - hrp.Position
+	local dist = toTarget.Magnitude
 	if dist <= CONFIG.ArriveDistance then
 		return true
 	end
 
-	if (os.clock() - lastMoveTime) < CONFIG.MoveCooldown then
+	if (os.clock() - lastStepTime) < CONFIG.StepCooldown then
 		return false
 	end
 
-	lastMoveTime = os.clock()
-	log(string.format("tpwalk ไปใต้จุด (%s) [%s] ระยะ %.1f", tostring(reason), tostring(sourceName), dist))
+	local dt = math.min(0.05, os.clock() - lastStepTime)
+	lastStepTime = os.clock()
+
+	if (os.clock() - lastWalkLogTime) >= 0.8 then
+		lastWalkLogTime = os.clock()
+		log(string.format("tpwalk (%s) [%s] ห่าง %.1f", tostring(reason), tostring(sourceName), dist))
+	end
+
+	local stepLen = math.min(dist, CONFIG.MoveSpeed * dt)
+	local nextPos = hrp.Position + (toTarget.Unit * stepLen)
 
 	pcall(function()
 		local hum = char:FindFirstChildOfClass("Humanoid")
@@ -135,71 +142,19 @@ local function tpWalkToUnderCrypt(reason, token)
 			hum.PlatformStand = false
 		end
 		hrp.Anchored = false
+		setNoClip(char, true)
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		hrp.CFrame = CFrame.lookAt(nextPos, nextPos + Vector3.new(0, 1, 0))
 	end)
 
-	setCharNoClip(char, true)
-
-	local maxBudget = 0.8
-	local elapsed = 0
-	while isRunning and token == runToken and elapsed < maxBudget do
-		local _, curHrp = getCharAndHRP()
-		if not curHrp then break end
-
-		local toTarget = targetPos - curHrp.Position
-		local curDist = toTarget.Magnitude
-		if curDist <= CONFIG.ArriveDistance then
-			break
-		end
-
-		local dt = RunService.Heartbeat:Wait()
-		elapsed += dt
-		local stepDist = math.min(curDist, CONFIG.MoveStepSpeed * dt)
-		local nextPos = curHrp.Position + (toTarget.Unit * stepDist)
-
-		pcall(function()
-			curHrp.AssemblyLinearVelocity = Vector3.zero
-			curHrp.AssemblyAngularVelocity = Vector3.zero
-			curHrp.CFrame = CFrame.lookAt(nextPos, nextPos + Vector3.new(0, 1, 0))
-		end)
-	end
-
-	setCharNoClip(char, false)
-	return true
-end
-
-local function fireNearestPrompt(hrp)
-	if not hrp then return end
-	local bestPrompt = nil
-	local bestDist = 25
-
-	for _, obj in ipairs(workspace:GetDescendants()) do
-		if obj:IsA("ProximityPrompt") and obj.Enabled then
-			local pPos = extractPosition(obj.Parent)
-			if pPos then
-				local d = (hrp.Position - pPos).Magnitude
-				if d <= math.max(bestDist, obj.MaxActivationDistance + 6) and d < bestDist then
-					bestDist = d
-					bestPrompt = obj
-				end
-			end
-		end
-	end
-
-	if bestPrompt then
-		pcall(function()
-			if typeof(fireproximityprompt) == "function" then
-				fireproximityprompt(bestPrompt)
-			end
-		end)
-	end
+	return ((targetPos - hrp.Position).Magnitude <= CONFIG.ArriveDistance)
 end
 
 local function triggerHoldE(duration, token)
 	if not isRunning or token ~= runToken then return end
-	local _, hrp = getCharAndHRP()
-	fireNearestPrompt(hrp)
-
 	log(string.format("กด E ค้าง %.2f วิ", duration))
+
 	pcall(function()
 		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
 	end)
@@ -595,8 +550,9 @@ local function isAnyMinigameActive()
 end
 
 local function runLoop(token)
-	log("เริ่มทำงานโหมด tpwalk ไปใต้จุด Crypt + กด E ค้าง")
+	log("เริ่มทำงานโหมด tpwalk ไปใต้จุด Crypt แล้วกด E ค้าง")
 	justFinishedMinigame = false
+	lastStepTime = os.clock()
 
 	while isRunning and token == runToken do
 		local ok, err = pcall(function()
@@ -605,23 +561,20 @@ local function runLoop(token)
 				stepDigHunt()
 				stepSearchMinigame()
 			else
-				local _, hrp = getCharAndHRP()
-				if hrp then
-					local basePos = findCryptTargetPos()
-					local targetPos = basePos + Vector3.new(0, CONFIG.UnderOffsetY, 0)
+				local char, hrp = getCharAndHRP()
+				if char and hrp then
+					local targetPos, src = findCryptUnderTarget()
+					local arrived = stepTpWalkToUnderCrypt(justFinishedMinigame and "จบมินิเกม" or "ไปใต้จุด Crypt", targetPos, src)
 
-					if justFinishedMinigame then
-						justFinishedMinigame = false
-						tpWalkToUnderCrypt("จบมินิเกม", token)
-						log("รอ " .. tostring(CONFIG.ClaimItemWait) .. " วิ ให้ของเข้าตัว...")
-						task.wait(CONFIG.ClaimItemWait)
-					elseif (hrp.Position - targetPos).Magnitude > CONFIG.ArriveDistance then
-						tpWalkToUnderCrypt("ไปใต้จุด Crypt", token)
-					end
+					if arrived then
+						setNoClip(char, false)
+						if justFinishedMinigame then
+							justFinishedMinigame = false
+							log("รอ " .. tostring(CONFIG.ClaimItemWait) .. " วิ ให้ของเข้าตัว...")
+							task.wait(CONFIG.ClaimItemWait)
+						end
 
-					local _, hrpNow = getCharAndHRP()
-					if isRunning and token == runToken and not isAnyMinigameActive() and hrpNow then
-						if (os.clock() - lastHoldETime) >= 1.3 then
+						if isRunning and token == runToken and not isAnyMinigameActive() and (os.clock() - lastHoldETime) >= 1.25 then
 							lastHoldETime = os.clock()
 							triggerHoldE(CONFIG.HoldEDuration, token)
 						end
@@ -640,6 +593,8 @@ local function runLoop(token)
 		task.wait(CONFIG.LoopDelay)
 	end
 
+	local char = player.Character
+	setNoClip(char, false)
 	log("หยุดทำงาน")
 end
 
