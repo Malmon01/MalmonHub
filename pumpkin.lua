@@ -14,13 +14,13 @@ local CONFIG = {
 	CellClickDelay = 1.0,
 	MaxClicksPerBoard = 7,
 	KeyHold = 0.035,
-	HoldEDuration = 1.2,
+	HoldEDuration = 1.25,
 	ClaimItemWait = 1.0,
 
-	-- ขยับเข้าใต้จุด Crypt แบบ tpwalk (ลื่น ไม่กระชาก)
-	UnderOffsetY = -5.0,   -- อยู่ข้างใต้จุด Crypt กี่สตั๊ด
-	MoveStepSpeed = 95,    -- ความเร็วขยับต่อวินาที (studs/sec)
-	ArriveDistance = 5.5,  -- ระยะที่ถือว่าถึงจุดใต้ Crypt แล้ว
+	-- ขยับเข้าจุด Crypt แบบ tpwalk แล้วอยู่ข้างใต้เล็กน้อย
+	UnderOffsetY = -3.5,
+	MoveStepSpeed = 110,
+	ArriveDistance = 8,
 	MoveCooldown = 0.35,
 }
 
@@ -30,7 +30,6 @@ local runToken = 0
 local lastHitTime = 0
 local lastMoveTime = 0
 local lastHoldETime = 0
-local lastNoTargetLog = 0
 local justFinishedMinigame = false
 
 local triedInBoard = {}
@@ -51,56 +50,52 @@ local function getCharAndHRP()
 	return char, hrp
 end
 
-local function extractPartPosition(obj)
-	if not obj then return nil end
-	if obj:IsA("BasePart") then
-		return obj.Position
-	elseif obj:IsA("Model") then
-		if obj.PrimaryPart then
-			return obj.PrimaryPart.Position
+local function extractPosition(inst)
+	if not inst then return nil end
+	if inst:IsA("BasePart") then
+		return inst.Position
+	elseif inst:IsA("Model") then
+		if inst.PrimaryPart then
+			return inst.PrimaryPart.Position
 		end
-		local part = obj:FindFirstChildWhichIsA("BasePart", true)
-		if part then return part.Position end
+		local p = inst:FindFirstChildWhichIsA("BasePart", true)
+		if p then return p.Position end
+	elseif inst:IsA("Attachment") then
+		return inst.WorldPosition
 	else
-		local part = obj:FindFirstChildWhichIsA("BasePart", true)
-		if part then return part.Position end
+		local p = inst:FindFirstChildWhichIsA("BasePart", true)
+		if p then return p.Position end
 	end
 	return nil
 end
 
--- ค้นหา JungleSpot ที่มีลูกชื่อ Crypt ใน workspace.JungleSpots และดึงตำแหน่ง Part/Crypt
-local function findCryptUnderPos()
+-- ค้นหาตำแหน่ง Crypt ใน workspace.JungleSpots ให้แม่นที่สุด
+local function findCryptTargetPos()
 	local jungleSpots = workspace:FindFirstChild("JungleSpots")
 	if not jungleSpots then
-		return nil, "ไม่พบ workspace.JungleSpots"
+		return FALLBACK_POS, "Fallback"
 	end
 
 	for _, spot in ipairs(jungleSpots:GetChildren()) do
 		local cryptObj = spot:FindFirstChild("Crypt")
 		if cryptObj then
-			local pos = extractPartPosition(spot:FindFirstChild("Part"))
-				or extractPartPosition(cryptObj)
-				or extractPartPosition(spot)
+			local pos = extractPosition(cryptObj) or extractPosition(spot)
 			if pos then
-				return pos + Vector3.new(0, CONFIG.UnderOffsetY, 0), spot:GetFullName() .. " -> Crypt"
+				return pos, spot:GetFullName() .. " -> Crypt"
 			end
 		end
 	end
 
-	-- เผื่อบางจุดตั้งชื่อหรือจัดโครงสร้างต่างกัน ลองหาชื่อที่เกี่ยวกับ Crypt ใน JungleSpots
 	for _, desc in ipairs(jungleSpots:GetDescendants()) do
 		if desc.Name == "Crypt" then
-			local parentSpot = desc.Parent
-			local pos = extractPartPosition(parentSpot and parentSpot:FindFirstChild("Part"))
-				or extractPartPosition(desc)
-				or extractPartPosition(parentSpot)
+			local pos = extractPosition(desc) or extractPosition(desc.Parent)
 			if pos then
-				return pos + Vector3.new(0, CONFIG.UnderOffsetY, 0), desc:GetFullName()
+				return pos, desc:GetFullName()
 			end
 		end
 	end
 
-	return nil, "ไม่พบ Crypt ใน JungleSpots"
+	return FALLBACK_POS, "Fallback"
 end
 
 local function setCharNoClip(char, state)
@@ -114,18 +109,14 @@ local function setCharNoClip(char, state)
 	end
 end
 
--- ขยับแบบ tpwalk (ก้าวทีละสเต็ปตาม deltaTime) ไปอยู่ข้างใต้จุด Crypt
 local function tpWalkToUnderCrypt(reason, token)
 	local char, hrp = getCharAndHRP()
 	if not char or not hrp then return false end
 
-	local targetPos, sourceName = findCryptUnderPos()
-	if not targetPos then
-		targetPos = FALLBACK_POS + Vector3.new(0, CONFIG.UnderOffsetY, 0)
-		sourceName = "Fallback"
-	end
-
+	local basePos, sourceName = findCryptTargetPos()
+	local targetPos = basePos + Vector3.new(0, CONFIG.UnderOffsetY, 0)
 	local dist = (hrp.Position - targetPos).Magnitude
+
 	if dist <= CONFIG.ArriveDistance then
 		return true
 	end
@@ -148,7 +139,7 @@ local function tpWalkToUnderCrypt(reason, token)
 
 	setCharNoClip(char, true)
 
-	local maxBudget = 0.75
+	local maxBudget = 0.8
 	local elapsed = 0
 	while isRunning and token == runToken and elapsed < maxBudget do
 		local _, curHrp = getCharAndHRP()
@@ -176,10 +167,39 @@ local function tpWalkToUnderCrypt(reason, token)
 	return true
 end
 
+local function fireNearestPrompt(hrp)
+	if not hrp then return end
+	local bestPrompt = nil
+	local bestDist = 25
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") and obj.Enabled then
+			local pPos = extractPosition(obj.Parent)
+			if pPos then
+				local d = (hrp.Position - pPos).Magnitude
+				if d <= math.max(bestDist, obj.MaxActivationDistance + 6) and d < bestDist then
+					bestDist = d
+					bestPrompt = obj
+				end
+			end
+		end
+	end
+
+	if bestPrompt then
+		pcall(function()
+			if typeof(fireproximityprompt) == "function" then
+				fireproximityprompt(bestPrompt)
+			end
+		end)
+	end
+end
+
 local function triggerHoldE(duration, token)
 	if not isRunning or token ~= runToken then return end
-	log(string.format("กด E ค้าง %.2f วิ", duration))
+	local _, hrp = getCharAndHRP()
+	fireNearestPrompt(hrp)
 
+	log(string.format("กด E ค้าง %.2f วิ", duration))
 	pcall(function()
 		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
 	end)
@@ -575,7 +595,7 @@ local function isAnyMinigameActive()
 end
 
 local function runLoop(token)
-	log("เริ่มทำงานโหมด tpwalk ไปใต้จุด Crypt แล้วกด E ค้าง")
+	log("เริ่มทำงานโหมด tpwalk ไปใต้จุด Crypt + กด E ค้าง")
 	justFinishedMinigame = false
 
 	while isRunning and token == runToken do
@@ -587,18 +607,12 @@ local function runLoop(token)
 			else
 				local _, hrp = getCharAndHRP()
 				if hrp then
-					local targetPos, src = findCryptUnderPos()
-					if not targetPos then
-						targetPos = FALLBACK_POS + Vector3.new(0, CONFIG.UnderOffsetY, 0)
-						if (os.clock() - lastNoTargetLog) >= 3 then
-							lastNoTargetLog = os.clock()
-							log("แจ้งเตือน: " .. tostring(src))
-						end
-					end
+					local basePos = findCryptTargetPos()
+					local targetPos = basePos + Vector3.new(0, CONFIG.UnderOffsetY, 0)
 
 					if justFinishedMinigame then
 						justFinishedMinigame = false
-						tpWalkToUnderCrypt("จบมินิเกม -> กลับใต้จุด Crypt", token)
+						tpWalkToUnderCrypt("จบมินิเกม", token)
 						log("รอ " .. tostring(CONFIG.ClaimItemWait) .. " วิ ให้ของเข้าตัว...")
 						task.wait(CONFIG.ClaimItemWait)
 					elseif (hrp.Position - targetPos).Magnitude > CONFIG.ArriveDistance then
@@ -607,8 +621,7 @@ local function runLoop(token)
 
 					local _, hrpNow = getCharAndHRP()
 					if isRunning and token == runToken and not isAnyMinigameActive() and hrpNow then
-						local dNow = (hrpNow.Position - targetPos).Magnitude
-						if dNow <= (CONFIG.ArriveDistance + 2.5) and (os.clock() - lastHoldETime) >= 1.3 then
+						if (os.clock() - lastHoldETime) >= 1.3 then
 							lastHoldETime = os.clock()
 							triggerHoldE(CONFIG.HoldEDuration, token)
 						end
