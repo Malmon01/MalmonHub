@@ -1,4 +1,5 @@
 local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local player = Players.LocalPlayer
@@ -13,23 +14,25 @@ local CONFIG = {
 	CellClickDelay = 1.0,
 	MaxClicksPerBoard = 7,
 	KeyHold = 0.035,
-	HoldEDuration = 1.2,
+	HoldEDuration = 1.25,
 	ClaimItemWait = 1.0,
 
-	-- ขยับแบบ tpwalk ไปใต้จุด Crypt
+	-- Tween ไปอยู่ข้างใต้จุด Crypt (ไวสไตล์ tpwalk 2.7)
 	UnderOffsetY = -5.0,
-	MoveSpeed = 120,
-	ArriveDistance = 6.0,
-	StepCooldown = 0.03,
+	TweenSpeed = 140,
+	MaxTweenTime = 0.55,
+	MinTweenTime = 0.08,
+	ArriveDistance = 6.5,
+	TweenCooldown = 0.45,
 }
 
 local isRunning = false
 local runToken = 0
 
+local currentTween = nil
 local lastHitTime = 0
-local lastStepTime = 0
+local lastTweenTime = 0
 local lastHoldETime = 0
-local lastWalkLogTime = 0
 local justFinishedMinigame = false
 
 local triedInBoard = {}
@@ -50,7 +53,16 @@ local function getCharAndHRP()
 	return char, hrp
 end
 
-local function extractPosition(inst)
+local function cancelTween()
+	if currentTween then
+		pcall(function()
+			currentTween:Cancel()
+		end)
+		currentTween = nil
+	end
+end
+
+local function getInstPos(inst)
 	if not inst then return nil end
 	if inst:IsA("BasePart") then
 		return inst.Position
@@ -58,13 +70,16 @@ local function extractPosition(inst)
 		if inst.PrimaryPart then
 			return inst.PrimaryPart.Position
 		end
-		local p = inst:FindFirstChildWhichIsA("BasePart", true)
-		if p then return p.Position end
-	elseif inst:IsA("Attachment") then
-		return inst.WorldPosition
-	else
-		local p = inst:FindFirstChildWhichIsA("BasePart", true)
-		if p then return p.Position end
+		local ok, pivot = pcall(function()
+			return inst:GetPivot()
+		end)
+		if ok and pivot then
+			return pivot.Position
+		end
+	end
+	local part = inst:FindFirstChildWhichIsA("BasePart", true)
+	if part then
+		return part.Position
 	end
 	return nil
 end
@@ -75,22 +90,18 @@ local function findCryptUnderTarget()
 		for _, spot in ipairs(jungleSpots:GetChildren()) do
 			local cryptObj = spot:FindFirstChild("Crypt")
 			if cryptObj then
-				local basePos = extractPosition(spot:FindFirstChild("Part"))
-					or extractPosition(cryptObj)
-					or extractPosition(spot)
-				if basePos then
-					return basePos + Vector3.new(0, CONFIG.UnderOffsetY, 0), spot:GetFullName() .. " -> Crypt"
+				local pos = getInstPos(cryptObj) or getInstPos(spot)
+				if pos then
+					return pos + Vector3.new(0, CONFIG.UnderOffsetY, 0), spot.Name .. ".Crypt"
 				end
 			end
 		end
 
 		for _, desc in ipairs(jungleSpots:GetDescendants()) do
 			if desc.Name == "Crypt" then
-				local basePos = extractPosition(desc.Parent and desc.Parent:FindFirstChild("Part"))
-					or extractPosition(desc)
-					or extractPosition(desc.Parent)
-				if basePos then
-					return basePos + Vector3.new(0, CONFIG.UnderOffsetY, 0), desc:GetFullName()
+				local pos = getInstPos(desc) or getInstPos(desc.Parent)
+				if pos then
+					return pos + Vector3.new(0, CONFIG.UnderOffsetY, 0), desc:GetFullName()
 				end
 			end
 		end
@@ -99,42 +110,35 @@ local function findCryptUnderTarget()
 	return FALLBACK_POS + Vector3.new(0, CONFIG.UnderOffsetY, 0), "Fallback"
 end
 
-local function setNoClip(char, enabled)
+local function setCharNoClip(char, noClip)
 	if not char then return end
-	for _, obj in ipairs(char:GetDescendants()) do
-		if obj:IsA("BasePart") then
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") then
 			pcall(function()
-				obj.CanCollide = not enabled
+				d.CanCollide = not noClip
 			end)
 		end
 	end
 end
 
-local function stepTpWalkToUnderCrypt(reason, targetPos, sourceName)
+local function tweenToUnderCrypt(reason, token)
 	local char, hrp = getCharAndHRP()
 	if not char or not hrp then return false end
+	if (os.clock() - lastTweenTime) < CONFIG.TweenCooldown then return false end
 
-	local toTarget = targetPos - hrp.Position
-	local dist = toTarget.Magnitude
+	local targetPos, srcName = findCryptUnderTarget()
+	local dist = (hrp.Position - targetPos).Magnitude
 	if dist <= CONFIG.ArriveDistance then
 		return true
 	end
 
-	if (os.clock() - lastStepTime) < CONFIG.StepCooldown then
-		return false
-	end
+	lastTweenTime = os.clock()
+	cancelTween()
 
-	local dt = math.min(0.05, os.clock() - lastStepTime)
-	lastStepTime = os.clock()
+	local duration = math.clamp(dist / CONFIG.TweenSpeed, CONFIG.MinTweenTime, CONFIG.MaxTweenTime)
+	log(string.format("Tween ไปใต้ %s (%s) ระยะ %.1f ใน %.2f วิ", tostring(srcName), tostring(reason), dist, duration))
 
-	if (os.clock() - lastWalkLogTime) >= 0.8 then
-		lastWalkLogTime = os.clock()
-		log(string.format("tpwalk (%s) [%s] ห่าง %.1f", tostring(reason), tostring(sourceName), dist))
-	end
-
-	local stepLen = math.min(dist, CONFIG.MoveSpeed * dt)
-	local nextPos = hrp.Position + (toTarget.Unit * stepLen)
-
+	local wasAnchored = hrp.Anchored
 	pcall(function()
 		local hum = char:FindFirstChildOfClass("Humanoid")
 		if hum then
@@ -142,13 +146,42 @@ local function stepTpWalkToUnderCrypt(reason, targetPos, sourceName)
 			hum.PlatformStand = false
 		end
 		hrp.Anchored = false
-		setNoClip(char, true)
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		hrp.CFrame = CFrame.lookAt(nextPos, nextPos + Vector3.new(0, 1, 0))
+		setCharNoClip(char, true)
 	end)
 
-	return ((targetPos - hrp.Position).Magnitude <= CONFIG.ArriveDistance)
+	local goal = { CFrame = CFrame.lookAt(targetPos, targetPos + Vector3.new(0, 1, 0)) }
+	local info = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+	local tw = TweenService:Create(hrp, info, goal)
+	currentTween = tw
+
+	local done = false
+	local conn = tw.Completed:Connect(function()
+		done = true
+	end)
+
+	tw:Play()
+	local startT = os.clock()
+	while isRunning and token == runToken and not done and (os.clock() - startT) < (duration + 0.15) do
+		task.wait(0.02)
+	end
+
+	conn:Disconnect()
+	if currentTween == tw then
+		currentTween = nil
+	end
+
+	pcall(function()
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		hrp.Anchored = wasAnchored
+		setCharNoClip(char, false)
+	end)
+
+	local afterDist = (hrp.Position - targetPos).Magnitude
+	log(string.format("Tween เสร็จสิ้น ห่างเป้า %.1f", afterDist))
+	return true
 end
 
 local function triggerHoldE(duration, token)
@@ -550,31 +583,35 @@ local function isAnyMinigameActive()
 end
 
 local function runLoop(token)
-	log("เริ่มทำงานโหมด tpwalk ไปใต้จุด Crypt แล้วกด E ค้าง")
+	log("เริ่มทำงานโหมด Tween ไปใต้จุด Crypt แล้วกด E ค้าง")
 	justFinishedMinigame = false
-	lastStepTime = os.clock()
 
 	while isRunning and token == runToken do
 		local ok, err = pcall(function()
 			if isAnyMinigameActive() then
+				cancelTween()
 				justFinishedMinigame = true
 				stepDigHunt()
 				stepSearchMinigame()
 			else
 				local char, hrp = getCharAndHRP()
 				if char and hrp then
-					local targetPos, src = findCryptUnderTarget()
-					local arrived = stepTpWalkToUnderCrypt(justFinishedMinigame and "จบมินิเกม" or "ไปใต้จุด Crypt", targetPos, src)
+					local targetPos = findCryptUnderTarget()
+					local dist = (hrp.Position - targetPos).Magnitude
 
-					if arrived then
-						setNoClip(char, false)
-						if justFinishedMinigame then
-							justFinishedMinigame = false
-							log("รอ " .. tostring(CONFIG.ClaimItemWait) .. " วิ ให้ของเข้าตัว...")
-							task.wait(CONFIG.ClaimItemWait)
-						end
+					if justFinishedMinigame then
+						justFinishedMinigame = false
+						tweenToUnderCrypt("จบมินิเกม", token)
+						log("รอ " .. tostring(CONFIG.ClaimItemWait) .. " วิ ให้ของเข้าตัว...")
+						task.wait(CONFIG.ClaimItemWait)
+					elseif dist > CONFIG.ArriveDistance then
+						tweenToUnderCrypt("ไปใต้จุด Crypt", token)
+					end
 
-						if isRunning and token == runToken and not isAnyMinigameActive() and (os.clock() - lastHoldETime) >= 1.25 then
+					local _, hrpNow = getCharAndHRP()
+					if isRunning and token == runToken and not isAnyMinigameActive() and hrpNow then
+						local nowDist = (hrpNow.Position - targetPos).Magnitude
+						if nowDist <= (CONFIG.ArriveDistance + 2.5) and (os.clock() - lastHoldETime) >= 1.25 then
 							lastHoldETime = os.clock()
 							triggerHoldE(CONFIG.HoldEDuration, token)
 						end
@@ -593,8 +630,8 @@ local function runLoop(token)
 		task.wait(CONFIG.LoopDelay)
 	end
 
-	local char = player.Character
-	setNoClip(char, false)
+	cancelTween()
+	setCharNoClip(player.Character, false)
 	log("หยุดทำงาน")
 end
 
@@ -629,6 +666,9 @@ btn.Parent = panel
 btn.MouseButton1Click:Connect(function()
 	isRunning = not isRunning
 	runToken += 1
+	if not isRunning then
+		cancelTween()
+	end
 	if isRunning then
 		btn.Text = "ออโต้กรุ: เปิด"
 		btn.BackgroundColor3 = Color3.fromRGB(45, 170, 90)
