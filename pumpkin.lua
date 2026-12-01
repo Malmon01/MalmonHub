@@ -1,5 +1,4 @@
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 
@@ -15,15 +14,15 @@ local CONFIG = {
 	CellClickDelay = 1.0,
 	MaxClicksPerBoard = 7,
 	KeyHold = 0.035,
-	HoldEDuration = 1.25,
+	HoldEDuration = 1.3,
 	ClaimItemWait = 1.0,
 
-	UnderOffsetY = -5.0,
-	TweenSpeed = 130,
-	MaxTweenTime = 0.7,
-	MinTweenTime = 0.1,
-	ArriveDistance = 7.0,
-	MoveCooldown = 0.4,
+	UnderOffsetY = -4.5,
+	TweenSpeed = 140,
+	MaxTweenTime = 0.65,
+	MinTweenTime = 0.08,
+	ArriveDistance = 8.5,
+	MoveCooldown = 0.35,
 }
 
 local isRunning = false
@@ -95,7 +94,7 @@ local function findBestCryptUnderPos(currentPos)
 	local jungleSpots = workspace:FindFirstChild("JungleSpots")
 	local bestPos = nil
 	local bestLabel = "Fallback"
-	local bestScore = math.huge
+	local bestDist = math.huge
 
 	if jungleSpots then
 		for _, spot in ipairs(jungleSpots:GetChildren()) do
@@ -107,8 +106,8 @@ local function findBestCryptUnderPos(currentPos)
 				if basePos then
 					local candidate = basePos + Vector3.new(0, CONFIG.UnderOffsetY, 0)
 					local d = currentPos and (currentPos - candidate).Magnitude or 0
-					if d < bestScore then
-						bestScore = d
+					if d < bestDist then
+						bestDist = d
 						bestPos = candidate
 						bestLabel = spot.Name .. ".Crypt"
 					end
@@ -125,8 +124,8 @@ local function findBestCryptUnderPos(currentPos)
 					if basePos then
 						local candidate = basePos + Vector3.new(0, CONFIG.UnderOffsetY, 0)
 						local d = currentPos and (currentPos - candidate).Magnitude or 0
-						if d < bestScore then
-							bestScore = d
+						if d < bestDist then
+							bestDist = d
 							bestPos = candidate
 							bestLabel = desc:GetFullName()
 						end
@@ -644,7 +643,7 @@ local function runLoop(token)
 
 					local _, hrpNow = getCharAndHRP()
 					if isRunning and token == runToken and not isAnyMinigameActive() and hrpNow then
-						if (os.clock() - lastHoldETime) >= 1.25 then
+						if (os.clock() - lastHoldETime) >= 1.35 then
 							lastHoldETime = os.clock()
 							triggerHoldE(CONFIG.HoldEDuration, token)
 						end
