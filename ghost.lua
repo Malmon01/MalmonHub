@@ -15,6 +15,16 @@ local homeCFrame = CFrame.new(
 	-0.790152073, 3.07335957e-09, -0.612910867
 )
 
+-- ตั้งค่าอาวุธช่อง 1 (ใส่ชื่ออาวุธหลักตรงๆ ได้เลย หรือปล่อยว่าง "" เพื่อให้จำอาวุธชิ้นแรกตอนเริ่ม)
+local PREFERRED_SLOT_ONE_NAME = ""
+
+-- คำที่บ่งบอกว่าเป็นของกิน/ของดรอป/ปืน ไม่ให้หยิบสุ่มขึ้นมาถือแทนอาวุธช่อง 1
+local IGNORED_TOOL_KEYWORDS = {
+	"meat", "raw", "roast", "cooked", "food", "berry", "apple",
+	"wood", "log", "stone", "rock", "ore", "coin", "key",
+	"gun", "pistol", "rifle", "shotgun", "ammo", "bullet"
+}
+
 -- ตั้งค่าช่วงเวลากลางคืนและการฟาร์ม
 local NIGHT_START = 18
 local NIGHT_END = 6
@@ -31,6 +41,7 @@ local autoWarpNight = false
 local wasNight = false
 local lastTpTime = 0
 local lastKeyPressTime = 0
+local savedSlotOneTool = nil
 
 local defaultAnimalList = {
 	"All",
@@ -187,49 +198,101 @@ local function getNearestTarget()
 	return nearestItem, nearestPart
 end
 
--- ถืออาวุธช่องที่ 1 แบบไม่ไปแทรกซ้ำถี่เกินไปจนหลุดมือ
+local function isIgnoredItem(tool)
+	local lowerName = string.lower(tool.Name)
+	for _, kw in ipairs(IGNORED_TOOL_KEYWORDS) do
+		if string.find(lowerName, kw, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function getLockedSlotOneTool(character, backpack)
+	if PREFERRED_SLOT_ONE_NAME ~= "" then
+		if backpack then
+			local exactPack = backpack:FindFirstChild(PREFERRED_SLOT_ONE_NAME)
+			if exactPack and exactPack:IsA("Tool") then
+				return exactPack
+			end
+		end
+		if character then
+			local exactChar = character:FindFirstChild(PREFERRED_SLOT_ONE_NAME)
+			if exactChar and exactChar:IsA("Tool") then
+				return exactChar
+			end
+		end
+	end
+
+	-- ใช้ Tool ที่ล็อกไว้แล้วตลอด เพื่อไม่ให้สุ่มเปลี่ยนตามของที่ดรอปใหม่ใน Backpack
+	if savedSlotOneTool and savedSlotOneTool.Parent and (savedSlotOneTool.Parent == character or savedSlotOneTool.Parent == backpack) then
+		return savedSlotOneTool
+	end
+
+	if character then
+		for _, item in ipairs(character:GetChildren()) do
+			if item:IsA("Tool") and not isIgnoredItem(item) then
+				savedSlotOneTool = item
+				return item
+			end
+		end
+	end
+
+	if backpack then
+		for _, item in ipairs(backpack:GetChildren()) do
+			if item:IsA("Tool") and not isIgnoredItem(item) then
+				savedSlotOneTool = item
+				return item
+			end
+		end
+	end
+
+	return nil
+end
+
+-- ถือเฉพาะอาวุธช่อง 1 ที่ล็อกไว้ ไม่สุ่มหยิบของดรอปหรือไอเทมอื่นขึ้นมาถือ
 local function ensureSlotOneEquipped()
 	local character = player.Character
 	local backpack = player:FindFirstChild("Backpack")
 	if not character then return nil end
 
+	local targetTool = getLockedSlotOneTool(character, backpack)
 	local currentTool = character:FindFirstChildOfClass("Tool")
-	if currentTool then
-		return currentTool
+
+	-- ถ้ากำลังถือไอเทมที่ไม่ใช่อาวุธช่อง 1 (เช่น เนื้อดิบหรือปืน) ให้เก็บกลับเข้า Backpack
+	if currentTool and targetTool and currentTool ~= targetTool and backpack then
+		currentTool.Parent = backpack
+		currentTool = nil
 	end
 
-	local now = os.clock()
-	if (now - lastKeyPressTime) >= 0.4 then
-		lastKeyPressTime = now
-		pcall(function()
-			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.One, false, game)
-			task.wait(0.02)
-			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.One, false, game)
-		end)
-	end
-
-	currentTool = character:FindFirstChildOfClass("Tool")
-	if currentTool then
-		return currentTool
-	end
-
-	if backpack then
-		local firstTool = backpack:FindFirstChildOfClass("Tool")
-		if firstTool then
-			local humanoid = character:FindFirstChildOfClass("Humanoid")
-			if humanoid then
-				pcall(function()
-					humanoid:EquipTool(firstTool)
-				end)
-			end
-			if firstTool.Parent ~= character then
-				firstTool.Parent = character
-			end
-			return firstTool
+	if targetTool and targetTool.Parent ~= character then
+		local humanoid = character:FindFirstChildOfClass("Humanoid")
+		if humanoid then
+			pcall(function()
+				humanoid:EquipTool(targetTool)
+			end)
+		end
+		if targetTool.Parent ~= character then
+			targetTool.Parent = character
+		end
+		currentTool = targetTool
+	elseif not targetTool and not currentTool then
+		local now = os.clock()
+		if (now - lastKeyPressTime) >= 0.5 then
+			lastKeyPressTime = now
+			pcall(function()
+				VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.One, false, game)
+				task.wait(0.02)
+				VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.One, false, game)
+			end)
+		end
+		currentTool = character:FindFirstChildOfClass("Tool")
+		if currentTool and not isIgnoredItem(currentTool) then
+			savedSlotOneTool = currentTool
 		end
 	end
 
-	return nil
+	return currentTool
 end
 
 local function findRemoteByName(remoteName)
@@ -250,6 +313,10 @@ local function findRemoteByName(remoteName)
 end
 
 local function swingWithSlotOne(tool, targetModel, targetPart)
+	if tool and isIgnoredItem(tool) then
+		return
+	end
+
 	local swingRemote = findRemoteByName("SwordSwing")
 	local hitRemote = findRemoteByName("SwordHit")
 
@@ -396,7 +463,7 @@ local function createUI()
 	statusLabel.Size = UDim2.new(1, -16, 0, 18)
 	statusLabel.Position = UDim2.new(0, 8, 0, 258)
 	statusLabel.BackgroundTransparency = 1
-	statusLabel.Text = "Slot 1 Smooth Equip + Remote Swing"
+	statusLabel.Text = "Locked Slot 1 (No Random Loot Equip)"
 	statusLabel.TextColor3 = Color3.fromRGB(155, 160, 172)
 	statusLabel.Font = Enum.Font.Gotham
 	statusLabel.TextSize = 10
