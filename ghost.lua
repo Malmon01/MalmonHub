@@ -3,13 +3,22 @@ local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CoreGui = game:GetService("CoreGui")
 
--- สร้าง Token เพื่อหยุดลูปของสคริปต์รอบเก่าที่อาจยังรันค้างอยู่
-local env = (getgenv and getgenv()) or _G
+-- อัปเดต Token ข้ามทั้ง getgenv, _G และ shared เพื่อหยุดลูปเก่าที่อาจค้างอยู่
 local runToken = tostring(os.clock()) .. "_" .. tostring(math.random(1, 999999))
-env._AutoFarmActiveToken = runToken
+if getgenv then
+	getgenv()._AutoFarmActiveToken = runToken
+end
+_G._AutoFarmActiveToken = runToken
+shared._AutoFarmActiveToken = runToken
 
 local function isCurrentRun()
-	return env._AutoFarmActiveToken == runToken
+	if getgenv and getgenv()._AutoFarmActiveToken ~= runToken then
+		return false
+	end
+	if _G._AutoFarmActiveToken ~= runToken or shared._AutoFarmActiveToken ~= runToken then
+		return false
+	end
+	return true
 end
 
 local player = Players.LocalPlayer
@@ -205,7 +214,7 @@ local function findRemote(name)
 	return nil
 end
 
--- ฟันอย่างเดียว ไม่แตะต้องหรือเปลี่ยนอาวุธที่ถืออยู่เลย
+-- ยิง Remote ฟันอย่างเดียว ไม่แตะต้อง Tool หรือช่องอาวุธใดๆ
 local function attackOnly(targetModel, targetPart)
 	local swingRemote = findRemote("SwordSwing")
 	local hitRemote = findRemote("SwordHit")
@@ -226,6 +235,7 @@ local function nukeOldUIs()
 		"AutoFarmController_V4",
 		"AutoFarmController_V5",
 		"AutoFarmController_V6",
+		"AutoFarmController_V7",
 		"AnimalFarmHub"
 	}
 	for _, n in ipairs(names) do
@@ -260,7 +270,7 @@ local function createUI()
 	nukeOldUIs()
 
 	local screenGui = Instance.new("ScreenGui")
-	screenGui.Name = "AutoFarmController_V6"
+	screenGui.Name = "AutoFarmController_V7"
 	screenGui.ResetOnSpawn = false
 	screenGui.Parent = playerGui
 
@@ -300,7 +310,7 @@ local function createUI()
 	footer.Size = UDim2.new(1, -16, 0, 18)
 	footer.Position = UDim2.new(0, 8, 0, 258)
 	footer.BackgroundTransparency = 1
-	footer.Text = "Hold Any Weapon Manually (No Auto Equip)"
+	footer.Text = "Remote Swing Only (Manual Weapon)"
 	footer.TextColor3 = Color3.fromRGB(155, 160, 172)
 	footer.Font = Enum.Font.Gotham
 	footer.TextSize = 10
