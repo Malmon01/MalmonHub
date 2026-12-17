@@ -14,18 +14,21 @@ local homeCFrame = CFrame.new(
 	-0.790152073, 3.07335957e-09, -0.612910867
 )
 
--- ตั้งค่าช่วงเวลากลางคืนและการตี
+-- ตั้งค่าช่วงเวลากลางคืนและการฟาร์ม
 local NIGHT_START = 18
 local NIGHT_END = 6
 local CHECK_NIGHT_INTERVAL = 1
-local ATTACK_DELAY = 0.2
-local OFFSET_STUD = 3.5
+local ATTACK_DELAY = 0.22
+local TP_COOLDOWN = 0.35 -- เว้นจังหวะวาร์ปเล็กน้อยให้จอนิ่งขึ้น ไม่กระชากถี่เกินไป
+local OFFSET_STUD = 4.5
 
 local autoFarmEnabled = false
 local farmCategory = "Animals" -- "Animals" หรือ "GhostsNormal"
 local selectedAnimal = "All"
 local autoWarpNight = false
 local wasNight = false
+local lastTpTime = 0
+local slotOneTool = nil
 
 local defaultAnimalList = {
 	"All",
@@ -51,9 +54,17 @@ local function getRootPart(character)
 	return character and character:FindFirstChild("HumanoidRootPart")
 end
 
+local function clearVelocity(rootPart)
+	if rootPart then
+		rootPart.AssemblyLinearVelocity = Vector3.zero
+		rootPart.AssemblyAngularVelocity = Vector3.zero
+	end
+end
+
 local function warpHome()
 	local rootPart = getRootPart(player.Character)
 	if rootPart then
+		clearVelocity(rootPart)
 		rootPart.CFrame = homeCFrame + Vector3.new(0, 2, 0)
 	end
 end
@@ -147,30 +158,50 @@ local function getNearestTarget()
 	return nearestItem, nearestPart
 end
 
--- ถืออาวุธช่องที่ 1 โดยไม่ยุ่งกับเมาส์
-local function equipSlotOneNoMouse()
-	local character = player.Character
-	if not character then return nil end
-
-	local equipped = character:FindFirstChildOfClass("Tool")
-	if equipped then
-		return equipped
+-- ค้นหาและบังคับถือเฉพาะอาวุธช่องที่ 1 (เก็บ Tool ช่องอื่นกลับ Backpack)
+local function resolveSlotOneTool(character, backpack)
+	if slotOneTool and slotOneTool.Parent and (slotOneTool.Parent == character or slotOneTool.Parent == backpack) then
+		return slotOneTool
 	end
 
-	local backpack = player:FindFirstChild("Backpack")
+	local firstTool = nil
 	if backpack then
-		for _, item in ipairs(backpack:GetChildren()) do
-			if item:IsA("Tool") then
-				item.Parent = character
-				return item
+		firstTool = backpack:FindFirstChildOfClass("Tool")
+	end
+	if not firstTool and character then
+		firstTool = character:FindFirstChildOfClass("Tool")
+	end
+
+	if firstTool then
+		slotOneTool = firstTool
+	end
+	return slotOneTool
+end
+
+local function equipOnlySlotOne()
+	local character = player.Character
+	local backpack = player:FindFirstChild("Backpack")
+	if not character then return nil end
+
+	local targetTool = resolveSlotOneTool(character, backpack)
+	if not targetTool then return nil end
+
+	-- เก็บอาวุธชิ้นอื่นที่ไม่ใช่อาวุธช่อง 1 กลับเข้า Backpack (กันเผลอถือปืนช่อง 2)
+	if backpack then
+		for _, item in ipairs(character:GetChildren()) do
+			if item:IsA("Tool") and item ~= targetTool then
+				item.Parent = backpack
 			end
 		end
 	end
 
-	return nil
+	if targetTool.Parent ~= character then
+		targetTool.Parent = character
+	end
+
+	return targetTool
 end
 
--- ค้นหา RemoteEvent สำหรับการฟัน (SwordSwing / SwordHit)
 local function findRemoteByName(remoteName)
 	local found = ReplicatedStorage:FindFirstChild(remoteName, true)
 	if found and found:IsA("RemoteEvent") then
@@ -188,8 +219,11 @@ local function findRemoteByName(remoteName)
 	return nil
 end
 
--- ฟันผ่าน Remote โดยไม่แตะต้องเมาส์
-local function swingWithRemote(tool, targetModel, targetPart)
+local function swingWithSlotOne(tool, targetModel, targetPart)
+	if not tool or tool.Parent ~= player.Character then
+		return
+	end
+
 	local swingRemote = findRemoteByName("SwordSwing")
 	local hitRemote = findRemoteByName("SwordHit")
 
@@ -205,11 +239,9 @@ local function swingWithRemote(tool, targetModel, targetPart)
 		end)
 	end
 
-	if tool then
-		pcall(function()
-			tool:Activate()
-		end)
-	end
+	pcall(function()
+		tool:Activate()
+	end)
 end
 
 local function createUI()
@@ -322,7 +354,7 @@ local function createUI()
 	statusLabel.Size = UDim2.new(1, -16, 0, 18)
 	statusLabel.Position = UDim2.new(0, 8, 0, 224)
 	statusLabel.BackgroundTransparency = 1
-	statusLabel.Text = "Slot 1 + Remote Swing (No Mouse)"
+	statusLabel.Text = "Slot 1 Only + Smooth TP (No Mouse)"
 	statusLabel.TextColor3 = Color3.fromRGB(155, 160, 172)
 	statusLabel.Font = Enum.Font.Gotham
 	statusLabel.TextSize = 10
@@ -332,6 +364,7 @@ local function createUI()
 	toggleBtn.MouseButton1Click:Connect(function()
 		autoFarmEnabled = not autoFarmEnabled
 		if autoFarmEnabled then
+			slotOneTool = nil -- รีเฟรชอาวุธช่อง 1 ใหม่ตอนเริ่มเปิดฟาร์ม
 			toggleBtn.Text = "Auto Attack: ON"
 			toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 160, 85)
 		else
@@ -397,7 +430,7 @@ task.spawn(function()
 	end
 end)
 
--- ลูป Auto ตีต่อเนื่องแบบไม่ยุ่งกับเมาส์
+-- ลูป Auto ตีต่อเนื่องแบบบังคับช่อง 1 และลดจอกระตุก
 task.spawn(function()
 	while true do
 		if autoFarmEnabled then
@@ -405,11 +438,18 @@ task.spawn(function()
 			local myRoot = getRootPart(player.Character)
 
 			if targetModel and targetPart and myRoot then
-				local behindPos = targetPart.Position - (targetPart.CFrame.LookVector * OFFSET_STUD) + Vector3.new(0, 1, 0)
-				myRoot.CFrame = CFrame.lookAt(behindPos, targetPart.Position)
+				local tool = equipOnlySlotOne()
 
-				local tool = equipSlotOneNoMouse()
-				swingWithRemote(tool, targetModel, targetPart)
+				local now = os.clock()
+				local distFromTarget = (myRoot.Position - targetPart.Position).Magnitude
+				if (now - lastTpTime) >= TP_COOLDOWN or distFromTarget > (OFFSET_STUD + 4) then
+					lastTpTime = now
+					local behindPos = targetPart.Position - (targetPart.CFrame.LookVector * OFFSET_STUD) + Vector3.new(0, 1, 0)
+					clearVelocity(myRoot)
+					myRoot.CFrame = CFrame.lookAt(behindPos, targetPart.Position)
+				end
+
+				swingWithSlotOne(tool, targetModel, targetPart)
 			end
 		end
 		task.wait(ATTACK_DELAY)
