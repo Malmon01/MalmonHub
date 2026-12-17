@@ -3,6 +3,15 @@ local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CoreGui = game:GetService("CoreGui")
 
+-- สร้าง Token เพื่อหยุดลูปของสคริปต์รอบเก่าที่อาจยังรันค้างอยู่
+local env = (getgenv and getgenv()) or _G
+local runToken = tostring(os.clock()) .. "_" .. tostring(math.random(1, 999999))
+env._AutoFarmActiveToken = runToken
+
+local function isCurrentRun()
+	return env._AutoFarmActiveToken == runToken
+end
+
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
@@ -196,7 +205,7 @@ local function findRemote(name)
 	return nil
 end
 
--- ฟันอย่างเดียว ไม่ยุ่งกับการถืออาวุธ
+-- ฟันอย่างเดียว ไม่แตะต้องหรือเปลี่ยนอาวุธที่ถืออยู่เลย
 local function attackOnly(targetModel, targetPart)
 	local swingRemote = findRemote("SwordSwing")
 	local hitRemote = findRemote("SwordHit")
@@ -207,12 +216,6 @@ local function attackOnly(targetModel, targetPart)
 	if hitRemote and targetModel then
 		pcall(function() hitRemote:FireServer(targetModel, targetPart) end)
 	end
-
-	local char = player.Character
-	local heldTool = char and char:FindFirstChildOfClass("Tool")
-	if heldTool then
-		pcall(function() heldTool:Activate() end)
-	end
 end
 
 local function nukeOldUIs()
@@ -222,6 +225,7 @@ local function nukeOldUIs()
 		"AutoFarmController_V3",
 		"AutoFarmController_V4",
 		"AutoFarmController_V5",
+		"AutoFarmController_V6",
 		"AnimalFarmHub"
 	}
 	for _, n in ipairs(names) do
@@ -256,7 +260,7 @@ local function createUI()
 	nukeOldUIs()
 
 	local screenGui = Instance.new("ScreenGui")
-	screenGui.Name = "AutoFarmController_V5"
+	screenGui.Name = "AutoFarmController_V6"
 	screenGui.ResetOnSpawn = false
 	screenGui.Parent = playerGui
 
@@ -296,7 +300,7 @@ local function createUI()
 	footer.Size = UDim2.new(1, -16, 0, 18)
 	footer.Position = UDim2.new(0, 8, 0, 258)
 	footer.BackgroundTransparency = 1
-	footer.Text = "Manual Weapon + Auto Swing"
+	footer.Text = "Hold Any Weapon Manually (No Auto Equip)"
 	footer.TextColor3 = Color3.fromRGB(155, 160, 172)
 	footer.Font = Enum.Font.Gotham
 	footer.TextSize = 10
@@ -347,7 +351,7 @@ end
 createUI()
 
 task.spawn(function()
-	while true do
+	while isCurrentRun() do
 		if autoFarmEnabled then
 			local targetModel, targetPart = getNearestTarget()
 			local myRoot = getRootPart()
