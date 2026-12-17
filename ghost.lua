@@ -1,12 +1,12 @@
 local Players = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
-local VirtualInputManager = game:GetService("VirtualInputManager")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
--- พิกัดบ้าน / จุด Spawn Point จากภาพ
+-- พิกัดบ้าน / จุด Spawn Point
 local homeCFrame = CFrame.new(
 	3193.302, 169.384811, 83.7012634,
 	-0.612910867, -5.48622214e-09, 0.790152073,
@@ -19,7 +19,7 @@ local NIGHT_START = 18
 local NIGHT_END = 6
 local CHECK_NIGHT_INTERVAL = 1
 local ATTACK_DELAY = 0.2
-local OFFSET_STUD = 4
+local OFFSET_STUD = 3.5
 
 local autoFarmEnabled = false
 local farmCategory = "Animals" -- "Animals" หรือ "GhostsNormal"
@@ -147,15 +147,10 @@ local function getNearestTarget()
 	return nearestItem, nearestPart
 end
 
-local function equipSlotOne()
+-- ถืออาวุธช่องที่ 1 โดยไม่ยุ่งกับเมาส์
+local function equipSlotOneNoMouse()
 	local character = player.Character
 	if not character then return nil end
-
-	pcall(function()
-		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.One, false, game)
-		task.wait(0.03)
-		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.One, false, game)
-	end)
 
 	local equipped = character:FindFirstChildOfClass("Tool")
 	if equipped then
@@ -164,35 +159,57 @@ local function equipSlotOne()
 
 	local backpack = player:FindFirstChild("Backpack")
 	if backpack then
-		local tools = {}
 		for _, item in ipairs(backpack:GetChildren()) do
 			if item:IsA("Tool") then
-				tools[#tools + 1] = item
+				item.Parent = character
+				return item
 			end
-		end
-		if #tools > 0 then
-			tools[1].Parent = character
-			return tools[1]
 		end
 	end
 
 	return nil
 end
 
-local function performNormalAttack(tool)
+-- ค้นหา RemoteEvent สำหรับการฟัน (SwordSwing / SwordHit)
+local function findRemoteByName(remoteName)
+	local found = ReplicatedStorage:FindFirstChild(remoteName, true)
+	if found and found:IsA("RemoteEvent") then
+		return found
+	end
+
+	local character = player.Character
+	if character then
+		local charFound = character:FindFirstChild(remoteName, true)
+		if charFound and charFound:IsA("RemoteEvent") then
+			return charFound
+		end
+	end
+
+	return nil
+end
+
+-- ฟันผ่าน Remote โดยไม่แตะต้องเมาส์
+local function swingWithRemote(tool, targetModel, targetPart)
+	local swingRemote = findRemoteByName("SwordSwing")
+	local hitRemote = findRemoteByName("SwordHit")
+
+	if swingRemote then
+		pcall(function()
+			swingRemote:FireServer(1)
+		end)
+	end
+
+	if hitRemote and targetModel then
+		pcall(function()
+			hitRemote:FireServer(targetModel, targetPart)
+		end)
+	end
+
 	if tool then
 		pcall(function()
 			tool:Activate()
 		end)
 	end
-
-	pcall(function()
-		local camera = Workspace.CurrentCamera
-		local pos = camera and Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2) or Vector2.new(500, 500)
-		VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 1)
-		task.wait(0.03)
-		VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 1)
-	end)
 end
 
 local function createUI()
@@ -231,7 +248,6 @@ local function createUI()
 	titleLabel.TextXAlignment = Enum.TextXAlignment.Left
 	titleLabel.Parent = mainFrame
 
-	-- ปุ่มเปิด/ปิด Auto ตี (ทำงานต่อเนื่องจนกว่าจะกดปิด)
 	local toggleBtn = Instance.new("TextButton")
 	toggleBtn.Size = UDim2.new(1, -16, 0, 34)
 	toggleBtn.Position = UDim2.new(0, 8, 0, 34)
@@ -246,7 +262,6 @@ local function createUI()
 	toggleCorner.CornerRadius = UDim.new(0, 6)
 	toggleCorner.Parent = toggleBtn
 
-	-- ปุ่มสลับหมวด: ตีสัตว์ (Animals) / ตีผี (Ghosts Normal)
 	local categoryBtn = Instance.new("TextButton")
 	categoryBtn.Size = UDim2.new(1, -16, 0, 32)
 	categoryBtn.Position = UDim2.new(0, 8, 0, 74)
@@ -261,7 +276,6 @@ local function createUI()
 	catCorner.CornerRadius = UDim.new(0, 6)
 	catCorner.Parent = categoryBtn
 
-	-- ปุ่มเลือกชนิดสัตว์ (ใช้ตอนโหมด Animals)
 	local animalSelectBtn = Instance.new("TextButton")
 	animalSelectBtn.Size = UDim2.new(1, -16, 0, 32)
 	animalSelectBtn.Position = UDim2.new(0, 8, 0, 112)
@@ -276,7 +290,6 @@ local function createUI()
 	animalCorner.CornerRadius = UDim.new(0, 6)
 	animalCorner.Parent = animalSelectBtn
 
-	-- ปุ่มวาร์ปกลับบ้าน
 	local homeBtn = Instance.new("TextButton")
 	homeBtn.Size = UDim2.new(1, -16, 0, 34)
 	homeBtn.Position = UDim2.new(0, 8, 0, 150)
@@ -291,7 +304,6 @@ local function createUI()
 	homeCorner.CornerRadius = UDim.new(0, 6)
 	homeCorner.Parent = homeBtn
 
-	-- ปุ่มวาร์ปอัตโนมัติตอนกลางคืน (ออปชันเสริม)
 	local nightBtn = Instance.new("TextButton")
 	nightBtn.Size = UDim2.new(1, -16, 0, 28)
 	nightBtn.Position = UDim2.new(0, 8, 0, 190)
@@ -310,7 +322,7 @@ local function createUI()
 	statusLabel.Size = UDim2.new(1, -16, 0, 18)
 	statusLabel.Position = UDim2.new(0, 8, 0, 224)
 	statusLabel.BackgroundTransparency = 1
-	statusLabel.Text = "Slot 1 + Back TP + Normal Attack"
+	statusLabel.Text = "Slot 1 + Remote Swing (No Mouse)"
 	statusLabel.TextColor3 = Color3.fromRGB(155, 160, 172)
 	statusLabel.Font = Enum.Font.Gotham
 	statusLabel.TextSize = 10
@@ -371,7 +383,7 @@ end
 
 createUI()
 
--- ลูปวาร์ปตอนกลางคืน (เฉพาะเมื่อเปิด Auto Warp Night)
+-- ลูปวาร์ปตอนกลางคืน
 task.spawn(function()
 	while true do
 		if autoWarpNight then
@@ -385,19 +397,19 @@ task.spawn(function()
 	end
 end)
 
--- ลูป Auto ตีต่อเนื่องจนกว่าจะกดปิดปุ่มเอง
+-- ลูป Auto ตีต่อเนื่องแบบไม่ยุ่งกับเมาส์
 task.spawn(function()
 	while true do
 		if autoFarmEnabled then
-			local _, targetPart = getNearestTarget()
+			local targetModel, targetPart = getNearestTarget()
 			local myRoot = getRootPart(player.Character)
 
-			if targetPart and myRoot then
+			if targetModel and targetPart and myRoot then
 				local behindPos = targetPart.Position - (targetPart.CFrame.LookVector * OFFSET_STUD) + Vector3.new(0, 1, 0)
 				myRoot.CFrame = CFrame.lookAt(behindPos, targetPart.Position)
 
-				local tool = equipSlotOne()
-				performNormalAttack(tool)
+				local tool = equipSlotOneNoMouse()
+				swingWithRemote(tool, targetModel, targetPart)
 			end
 		end
 		task.wait(ATTACK_DELAY)
