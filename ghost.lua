@@ -1,5 +1,4 @@
 local Players = game:GetService("Players")
-local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualInputManager = game:GetService("VirtualInputManager")
@@ -25,10 +24,7 @@ local IGNORED_TOOL_KEYWORDS = {
 	"gun", "pistol", "rifle", "shotgun", "ammo", "bullet"
 }
 
--- ตั้งค่าช่วงเวลากลางคืนและการฟาร์ม
-local NIGHT_START = 18
-local NIGHT_END = 6
-local CHECK_NIGHT_INTERVAL = 1
+-- ตั้งค่าการฟาร์ม
 local ATTACK_DELAY = 0.22
 local TP_COOLDOWN = 0.35
 local OFFSET_STUD = 4.5
@@ -37,8 +33,6 @@ local DEFAULT_WALK_SPEED = 16
 local autoFarmEnabled = false
 local farmCategory = "Animals" -- "Animals" หรือ "GhostsNormal"
 local selectedAnimal = "All"
-local autoWarpNight = false
-local wasNight = false
 local lastTpTime = 0
 local lastKeyPressTime = 0
 local savedSlotOneTool = nil
@@ -54,14 +48,6 @@ local defaultAnimalList = {
 	"Rooster",
 	"Songbird"
 }
-
-local function isNightTime(clockTime)
-	if NIGHT_START > NIGHT_END then
-		return clockTime >= NIGHT_START or clockTime < NIGHT_END
-	else
-		return clockTime >= NIGHT_START and clockTime < NIGHT_END
-	end
-end
 
 local function getRootPart(character)
 	return character and character:FindFirstChild("HumanoidRootPart")
@@ -104,6 +90,57 @@ local function warpHome()
 	if rootPart then
 		clearVelocity(rootPart)
 		rootPart.CFrame = homeCFrame + Vector3.new(0, 2.5, 0)
+		task.wait(0.05)
+		restoreMovement()
+	end
+end
+
+-- ดึง CFrame ของ DigSite ไม่ว่าจะเป็น Model, BasePart หรือ Folder
+local function getDigSiteCFrame(obj)
+	if obj:IsA("BasePart") then
+		return obj.CFrame + Vector3.new(0, 3, 0)
+	elseif obj:IsA("Model") then
+		if obj.PrimaryPart then
+			return obj.PrimaryPart.CFrame + Vector3.new(0, 3, 0)
+		end
+		local part = obj:FindFirstChildWhichIsA("BasePart", true)
+		if part then
+			return part.CFrame + Vector3.new(0, 3, 0)
+		end
+	elseif obj:IsA("Folder") then
+		local part = obj:FindFirstChildWhichIsA("BasePart", true)
+		if part then
+			return part.CFrame + Vector3.new(0, 3, 0)
+		end
+	end
+	return nil
+end
+
+local function getAllDigSiteCFrames()
+	local list = {}
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		if desc.Name == "DigSite" then
+			local cf = getDigSiteCFrame(desc)
+			if cf then
+				list[#list + 1] = cf
+			end
+		end
+	end
+	return list
+end
+
+local function randomWarpDigSite()
+	local sites = getAllDigSiteCFrames()
+	if #sites == 0 then
+		warn("ไม่พบจุด DigSite ใน Workspace")
+		return
+	end
+
+	local chosenCFrame = sites[math.random(1, #sites)]
+	local rootPart = getRootPart(player.Character)
+	if rootPart then
+		clearVelocity(rootPart)
+		rootPart.CFrame = chosenCFrame
 		task.wait(0.05)
 		restoreMovement()
 	end
@@ -224,7 +261,6 @@ local function getLockedSlotOneTool(character, backpack)
 		end
 	end
 
-	-- ใช้ Tool ที่ล็อกไว้แล้วตลอด เพื่อไม่ให้สุ่มเปลี่ยนตามของที่ดรอปใหม่ใน Backpack
 	if savedSlotOneTool and savedSlotOneTool.Parent and (savedSlotOneTool.Parent == character or savedSlotOneTool.Parent == backpack) then
 		return savedSlotOneTool
 	end
@@ -250,7 +286,6 @@ local function getLockedSlotOneTool(character, backpack)
 	return nil
 end
 
--- ถือเฉพาะอาวุธช่อง 1 ที่ล็อกไว้ ไม่สุ่มหยิบของดรอปหรือไอเทมอื่นขึ้นมาถือ
 local function ensureSlotOneEquipped()
 	local character = player.Character
 	local backpack = player:FindFirstChild("Backpack")
@@ -259,7 +294,6 @@ local function ensureSlotOneEquipped()
 	local targetTool = getLockedSlotOneTool(character, backpack)
 	local currentTool = character:FindFirstChildOfClass("Tool")
 
-	-- ถ้ากำลังถือไอเทมที่ไม่ใช่อาวุธช่อง 1 (เช่น เนื้อดิบหรือปืน) ให้เก็บกลับเข้า Backpack
 	if currentTool and targetTool and currentTool ~= targetTool and backpack then
 		currentTool.Parent = backpack
 		currentTool = nil
@@ -431,23 +465,24 @@ local function createUI()
 	homeCorner.CornerRadius = UDim.new(0, 6)
 	homeCorner.Parent = homeBtn
 
-	local nightBtn = Instance.new("TextButton")
-	nightBtn.Size = UDim2.new(1, -16, 0, 28)
-	nightBtn.Position = UDim2.new(0, 8, 0, 190)
-	nightBtn.BackgroundColor3 = Color3.fromRGB(58, 60, 70)
-	nightBtn.Text = "Auto Warp Night: OFF"
-	nightBtn.TextColor3 = Color3.fromRGB(220, 222, 230)
-	nightBtn.Font = Enum.Font.GothamSemibold
-	nightBtn.TextSize = 11
-	nightBtn.Parent = mainFrame
+	-- ปุ่มสุ่มวาร์ปไปหา DigSite (แทน Auto Warp Night)
+	local digSiteBtn = Instance.new("TextButton")
+	digSiteBtn.Size = UDim2.new(1, -16, 0, 30)
+	digSiteBtn.Position = UDim2.new(0, 8, 0, 190)
+	digSiteBtn.BackgroundColor3 = Color3.fromRGB(145, 95, 45)
+	digSiteBtn.Text = "Random Warp: DigSite"
+	digSiteBtn.TextColor3 = Color3.fromRGB(255, 245, 220)
+	digSiteBtn.Font = Enum.Font.GothamBold
+	digSiteBtn.TextSize = 12
+	digSiteBtn.Parent = mainFrame
 
-	local nightCorner = Instance.new("UICorner")
-	nightCorner.CornerRadius = UDim.new(0, 6)
-	nightCorner.Parent = nightBtn
+	local digCorner = Instance.new("UICorner")
+	digCorner.CornerRadius = UDim.new(0, 6)
+	digCorner.Parent = digSiteBtn
 
 	local fixWalkBtn = Instance.new("TextButton")
 	fixWalkBtn.Size = UDim2.new(1, -16, 0, 28)
-	fixWalkBtn.Position = UDim2.new(0, 8, 0, 224)
+	fixWalkBtn.Position = UDim2.new(0, 8, 0, 226)
 	fixWalkBtn.BackgroundColor3 = Color3.fromRGB(70, 76, 92)
 	fixWalkBtn.Text = "Fix Walk (Unlock Move)"
 	fixWalkBtn.TextColor3 = Color3.fromRGB(225, 245, 235)
@@ -461,9 +496,9 @@ local function createUI()
 
 	local statusLabel = Instance.new("TextLabel")
 	statusLabel.Size = UDim2.new(1, -16, 0, 18)
-	statusLabel.Position = UDim2.new(0, 8, 0, 258)
+	statusLabel.Position = UDim2.new(0, 8, 0, 260)
 	statusLabel.BackgroundTransparency = 1
-	statusLabel.Text = "Locked Slot 1 (No Random Loot Equip)"
+	statusLabel.Text = "DigSite Random TP + Slot 1 Attack"
 	statusLabel.TextColor3 = Color3.fromRGB(155, 160, 172)
 	statusLabel.Font = Enum.Font.Gotham
 	statusLabel.TextSize = 10
@@ -511,16 +546,8 @@ local function createUI()
 		warpHome()
 	end)
 
-	nightBtn.MouseButton1Click:Connect(function()
-		autoWarpNight = not autoWarpNight
-		if autoWarpNight then
-			nightBtn.Text = "Auto Warp Night: ON"
-			nightBtn.BackgroundColor3 = Color3.fromRGB(92, 72, 185)
-		else
-			nightBtn.Text = "Auto Warp Night: OFF"
-			nightBtn.BackgroundColor3 = Color3.fromRGB(58, 60, 70)
-			restoreMovement()
-		end
+	digSiteBtn.MouseButton1Click:Connect(function()
+		randomWarpDigSite()
 	end)
 
 	fixWalkBtn.MouseButton1Click:Connect(function()
@@ -529,20 +556,6 @@ local function createUI()
 end
 
 createUI()
-
--- ลูปวาร์ปตอนกลางคืน
-task.spawn(function()
-	while true do
-		if autoWarpNight then
-			local currentIsNight = isNightTime(Lighting.ClockTime)
-			if currentIsNight and not wasNight then
-				warpHome()
-			end
-			wasNight = currentIsNight
-		end
-		task.wait(CHECK_NIGHT_INTERVAL)
-	end
-end)
 
 -- ลูป Auto ตีต่อเนื่อง
 task.spawn(function()
