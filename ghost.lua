@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualInputManager = game:GetService("VirtualInputManager")
+local CoreGui = game:GetService("CoreGui")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -373,14 +374,32 @@ local function swingWithSlotOne(tool, targetModel, targetPart)
 	end
 end
 
-local function createUI()
-	local oldGui = playerGui:FindFirstChild("AutoFarmController")
-	if oldGui then
-		oldGui:Destroy()
+local function cleanupOldUIs()
+	local oldNames = {
+		"AutoFarmController",
+		"AutoFarmController_V2",
+		"AnimalFarmHub"
+	}
+
+	for _, name in ipairs(oldNames) do
+		local g1 = playerGui:FindFirstChild(name)
+		if g1 then
+			g1:Destroy()
+		end
+		pcall(function()
+			local g2 = CoreGui:FindFirstChild(name)
+			if g2 then
+				g2:Destroy()
+			end
+		end)
 	end
+end
+
+local function createUI()
+	cleanupOldUIs()
 
 	local screenGui = Instance.new("ScreenGui")
-	screenGui.Name = "AutoFarmController"
+	screenGui.Name = "AutoFarmController_V2"
 	screenGui.ResetOnSpawn = false
 	screenGui.Parent = playerGui
 
@@ -465,7 +484,6 @@ local function createUI()
 	homeCorner.CornerRadius = UDim.new(0, 6)
 	homeCorner.Parent = homeBtn
 
-	-- ปุ่มสุ่มวาร์ปไปหา DigSite (แทน Auto Warp Night)
 	local digSiteBtn = Instance.new("TextButton")
 	digSiteBtn.Size = UDim2.new(1, -16, 0, 30)
 	digSiteBtn.Position = UDim2.new(0, 8, 0, 190)
