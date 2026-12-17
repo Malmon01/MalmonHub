@@ -1,0 +1,405 @@
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- พิกัดบ้าน / จุด Spawn Point จากภาพ
+local homeCFrame = CFrame.new(
+	3193.302, 169.384811, 83.7012634,
+	-0.612910867, -5.48622214e-09, 0.790152073,
+	-3.07335957e-09, 1, 4.55928273e-09,
+	-0.790152073, 3.07335957e-09, -0.612910867
+)
+
+-- ตั้งค่าช่วงเวลากลางคืนและการตี
+local NIGHT_START = 18
+local NIGHT_END = 6
+local CHECK_NIGHT_INTERVAL = 1
+local ATTACK_DELAY = 0.2
+local OFFSET_STUD = 4
+
+local autoFarmEnabled = false
+local farmCategory = "Animals" -- "Animals" หรือ "GhostsNormal"
+local selectedAnimal = "All"
+local autoWarpNight = false
+local wasNight = false
+
+local defaultAnimalList = {
+	"All",
+	"Boar",
+	"Deer",
+	"Eagle",
+	"Owl",
+	"Peacock",
+	"Rabbit",
+	"Rooster",
+	"Songbird"
+}
+
+local function isNightTime(clockTime)
+	if NIGHT_START > NIGHT_END then
+		return clockTime >= NIGHT_START or clockTime < NIGHT_END
+	else
+		return clockTime >= NIGHT_START and clockTime < NIGHT_END
+	end
+end
+
+local function getRootPart(character)
+	return character and character:FindFirstChild("HumanoidRootPart")
+end
+
+local function warpHome()
+	local rootPart = getRootPart(player.Character)
+	if rootPart then
+		rootPart.CFrame = homeCFrame + Vector3.new(0, 2, 0)
+	end
+end
+
+local function findAnimalsFolder()
+	return Workspace:FindFirstChild("Animals", true)
+end
+
+local function findGhostsNormalFolder()
+	local ghostsFolder = Workspace:FindFirstChild("Ghosts", true)
+	if ghostsFolder then
+		return ghostsFolder:FindFirstChild("Normal")
+	end
+	return nil
+end
+
+local function getAvailableAnimalTypes()
+	local names = {}
+	local seen = {}
+
+	for _, name in ipairs(defaultAnimalList) do
+		names[#names + 1] = name
+		seen[name] = true
+	end
+
+	local animalsFolder = findAnimalsFolder()
+	if animalsFolder then
+		for _, child in ipairs(animalsFolder:GetChildren()) do
+			if not seen[child.Name] then
+				seen[child.Name] = true
+				names[#names + 1] = child.Name
+			end
+		end
+	end
+
+	return names
+end
+
+local function getValidTargetPart(item)
+	if item:IsA("Model") then
+		local humanoid = item:FindFirstChildOfClass("Humanoid")
+		if humanoid and humanoid.Health <= 0 then
+			return nil
+		end
+		local part = item:FindFirstChild("HumanoidRootPart")
+			or item.PrimaryPart
+			or item:FindFirstChildWhichIsA("BasePart", true)
+		return part
+	elseif item:IsA("BasePart") then
+		return item
+	end
+	return nil
+end
+
+local function getNearestTarget()
+	local myRoot = getRootPart(player.Character)
+	if not myRoot then return nil, nil end
+
+	local folder = nil
+	if farmCategory == "Animals" then
+		folder = findAnimalsFolder()
+	elseif farmCategory == "GhostsNormal" then
+		folder = findGhostsNormalFolder()
+	end
+
+	if not folder then return nil, nil end
+
+	local nearestItem = nil
+	local nearestPart = nil
+	local shortestDist = math.huge
+
+	for _, child in ipairs(folder:GetChildren()) do
+		local matchesFilter = true
+		if farmCategory == "Animals" and selectedAnimal ~= "All" then
+			matchesFilter = (child.Name == selectedAnimal)
+		end
+
+		if matchesFilter then
+			local part = getValidTargetPart(child)
+			if part then
+				local dist = (myRoot.Position - part.Position).Magnitude
+				if dist < shortestDist then
+					shortestDist = dist
+					nearestItem = child
+					nearestPart = part
+				end
+			end
+		end
+	end
+
+	return nearestItem, nearestPart
+end
+
+local function equipSlotOne()
+	local character = player.Character
+	if not character then return nil end
+
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.One, false, game)
+		task.wait(0.03)
+		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.One, false, game)
+	end)
+
+	local equipped = character:FindFirstChildOfClass("Tool")
+	if equipped then
+		return equipped
+	end
+
+	local backpack = player:FindFirstChild("Backpack")
+	if backpack then
+		local tools = {}
+		for _, item in ipairs(backpack:GetChildren()) do
+			if item:IsA("Tool") then
+				tools[#tools + 1] = item
+			end
+		end
+		if #tools > 0 then
+			tools[1].Parent = character
+			return tools[1]
+		end
+	end
+
+	return nil
+end
+
+local function performNormalAttack(tool)
+	if tool then
+		pcall(function()
+			tool:Activate()
+		end)
+	end
+
+	pcall(function()
+		local camera = Workspace.CurrentCamera
+		local pos = camera and Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2) or Vector2.new(500, 500)
+		VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 1)
+		task.wait(0.03)
+		VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 1)
+	end)
+end
+
+local function createUI()
+	local oldGui = playerGui:FindFirstChild("AutoFarmController")
+	if oldGui then
+		oldGui:Destroy()
+	end
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "AutoFarmController"
+	screenGui.ResetOnSpawn = false
+	screenGui.Parent = playerGui
+
+	local mainFrame = Instance.new("Frame")
+	mainFrame.Name = "MainFrame"
+	mainFrame.Size = UDim2.new(0, 260, 0, 248)
+	mainFrame.Position = UDim2.new(0.03, 0, 0.25, 0)
+	mainFrame.BackgroundColor3 = Color3.fromRGB(22, 23, 28)
+	mainFrame.BorderSizePixel = 0
+	mainFrame.Active = true
+	mainFrame.Draggable = true
+	mainFrame.Parent = screenGui
+
+	local mainCorner = Instance.new("UICorner")
+	mainCorner.CornerRadius = UDim.new(0, 8)
+	mainCorner.Parent = mainFrame
+
+	local titleLabel = Instance.new("TextLabel")
+	titleLabel.Size = UDim2.new(1, -16, 0, 26)
+	titleLabel.Position = UDim2.new(0, 8, 0, 4)
+	titleLabel.BackgroundTransparency = 1
+	titleLabel.Text = "AUTO FARM & WARP"
+	titleLabel.TextColor3 = Color3.fromRGB(242, 244, 248)
+	titleLabel.Font = Enum.Font.GothamBold
+	titleLabel.TextSize = 14
+	titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+	titleLabel.Parent = mainFrame
+
+	-- ปุ่มเปิด/ปิด Auto ตี (ทำงานต่อเนื่องจนกว่าจะกดปิด)
+	local toggleBtn = Instance.new("TextButton")
+	toggleBtn.Size = UDim2.new(1, -16, 0, 34)
+	toggleBtn.Position = UDim2.new(0, 8, 0, 34)
+	toggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 55)
+	toggleBtn.Text = "Auto Attack: OFF"
+	toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	toggleBtn.Font = Enum.Font.GothamBold
+	toggleBtn.TextSize = 12
+	toggleBtn.Parent = mainFrame
+
+	local toggleCorner = Instance.new("UICorner")
+	toggleCorner.CornerRadius = UDim.new(0, 6)
+	toggleCorner.Parent = toggleBtn
+
+	-- ปุ่มสลับหมวด: ตีสัตว์ (Animals) / ตีผี (Ghosts Normal)
+	local categoryBtn = Instance.new("TextButton")
+	categoryBtn.Size = UDim2.new(1, -16, 0, 32)
+	categoryBtn.Position = UDim2.new(0, 8, 0, 74)
+	categoryBtn.BackgroundColor3 = Color3.fromRGB(45, 48, 58)
+	categoryBtn.Text = "Mode: Animals"
+	categoryBtn.TextColor3 = Color3.fromRGB(130, 220, 255)
+	categoryBtn.Font = Enum.Font.GothamBold
+	categoryBtn.TextSize = 12
+	categoryBtn.Parent = mainFrame
+
+	local catCorner = Instance.new("UICorner")
+	catCorner.CornerRadius = UDim.new(0, 6)
+	catCorner.Parent = categoryBtn
+
+	-- ปุ่มเลือกชนิดสัตว์ (ใช้ตอนโหมด Animals)
+	local animalSelectBtn = Instance.new("TextButton")
+	animalSelectBtn.Size = UDim2.new(1, -16, 0, 32)
+	animalSelectBtn.Position = UDim2.new(0, 8, 0, 112)
+	animalSelectBtn.BackgroundColor3 = Color3.fromRGB(38, 40, 48)
+	animalSelectBtn.Text = "Animal Target: " .. selectedAnimal
+	animalSelectBtn.TextColor3 = Color3.fromRGB(255, 215, 105)
+	animalSelectBtn.Font = Enum.Font.GothamBold
+	animalSelectBtn.TextSize = 12
+	animalSelectBtn.Parent = mainFrame
+
+	local animalCorner = Instance.new("UICorner")
+	animalCorner.CornerRadius = UDim.new(0, 6)
+	animalCorner.Parent = animalSelectBtn
+
+	-- ปุ่มวาร์ปกลับบ้าน
+	local homeBtn = Instance.new("TextButton")
+	homeBtn.Size = UDim2.new(1, -16, 0, 34)
+	homeBtn.Position = UDim2.new(0, 8, 0, 150)
+	homeBtn.BackgroundColor3 = Color3.fromRGB(52, 120, 246)
+	homeBtn.Text = "Warp Home (Spawn Point)"
+	homeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	homeBtn.Font = Enum.Font.GothamBold
+	homeBtn.TextSize = 12
+	homeBtn.Parent = mainFrame
+
+	local homeCorner = Instance.new("UICorner")
+	homeCorner.CornerRadius = UDim.new(0, 6)
+	homeCorner.Parent = homeBtn
+
+	-- ปุ่มวาร์ปอัตโนมัติตอนกลางคืน (ออปชันเสริม)
+	local nightBtn = Instance.new("TextButton")
+	nightBtn.Size = UDim2.new(1, -16, 0, 28)
+	nightBtn.Position = UDim2.new(0, 8, 0, 190)
+	nightBtn.BackgroundColor3 = Color3.fromRGB(58, 60, 70)
+	nightBtn.Text = "Auto Warp Night: OFF"
+	nightBtn.TextColor3 = Color3.fromRGB(220, 222, 230)
+	nightBtn.Font = Enum.Font.GothamSemibold
+	nightBtn.TextSize = 11
+	nightBtn.Parent = mainFrame
+
+	local nightCorner = Instance.new("UICorner")
+	nightCorner.CornerRadius = UDim.new(0, 6)
+	nightCorner.Parent = nightBtn
+
+	local statusLabel = Instance.new("TextLabel")
+	statusLabel.Size = UDim2.new(1, -16, 0, 18)
+	statusLabel.Position = UDim2.new(0, 8, 0, 224)
+	statusLabel.BackgroundTransparency = 1
+	statusLabel.Text = "Slot 1 + Back TP + Normal Attack"
+	statusLabel.TextColor3 = Color3.fromRGB(155, 160, 172)
+	statusLabel.Font = Enum.Font.Gotham
+	statusLabel.TextSize = 10
+	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+	statusLabel.Parent = mainFrame
+
+	toggleBtn.MouseButton1Click:Connect(function()
+		autoFarmEnabled = not autoFarmEnabled
+		if autoFarmEnabled then
+			toggleBtn.Text = "Auto Attack: ON"
+			toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 160, 85)
+		else
+			toggleBtn.Text = "Auto Attack: OFF"
+			toggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 55)
+		end
+	end)
+
+	categoryBtn.MouseButton1Click:Connect(function()
+		if farmCategory == "Animals" then
+			farmCategory = "GhostsNormal"
+			categoryBtn.Text = "Mode: Ghosts (Normal)"
+			categoryBtn.TextColor3 = Color3.fromRGB(225, 145, 255)
+			animalSelectBtn.Text = "Animal Target: (Ghosts Normal)"
+		else
+			farmCategory = "Animals"
+			categoryBtn.Text = "Mode: Animals"
+			categoryBtn.TextColor3 = Color3.fromRGB(130, 220, 255)
+			animalSelectBtn.Text = "Animal Target: " .. selectedAnimal
+		end
+	end)
+
+	local animalChoices = getAvailableAnimalTypes()
+	local currentIndex = 1
+
+	animalSelectBtn.MouseButton1Click:Connect(function()
+		if farmCategory ~= "Animals" then return end
+		animalChoices = getAvailableAnimalTypes()
+		currentIndex = (currentIndex % #animalChoices) + 1
+		selectedAnimal = animalChoices[currentIndex]
+		animalSelectBtn.Text = "Animal Target: " .. selectedAnimal
+	end)
+
+	homeBtn.MouseButton1Click:Connect(function()
+		warpHome()
+	end)
+
+	nightBtn.MouseButton1Click:Connect(function()
+		autoWarpNight = not autoWarpNight
+		if autoWarpNight then
+			nightBtn.Text = "Auto Warp Night: ON"
+			nightBtn.BackgroundColor3 = Color3.fromRGB(92, 72, 185)
+		else
+			nightBtn.Text = "Auto Warp Night: OFF"
+			nightBtn.BackgroundColor3 = Color3.fromRGB(58, 60, 70)
+		end
+	end)
+end
+
+createUI()
+
+-- ลูปวาร์ปตอนกลางคืน (เฉพาะเมื่อเปิด Auto Warp Night)
+task.spawn(function()
+	while true do
+		if autoWarpNight then
+			local currentIsNight = isNightTime(Lighting.ClockTime)
+			if currentIsNight and not wasNight then
+				warpHome()
+			end
+			wasNight = currentIsNight
+		end
+		task.wait(CHECK_NIGHT_INTERVAL)
+	end
+end)
+
+-- ลูป Auto ตีต่อเนื่องจนกว่าจะกดปิดปุ่มเอง
+task.spawn(function()
+	while true do
+		if autoFarmEnabled then
+			local _, targetPart = getNearestTarget()
+			local myRoot = getRootPart(player.Character)
+
+			if targetPart and myRoot then
+				local behindPos = targetPart.Position - (targetPart.CFrame.LookVector * OFFSET_STUD) + Vector3.new(0, 1, 0)
+				myRoot.CFrame = CFrame.lookAt(behindPos, targetPart.Position)
+
+				local tool = equipSlotOne()
+				performNormalAttack(tool)
+			end
+		end
+		task.wait(ATTACK_DELAY)
+	end
+end)
