@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
 local CoreGui = game:GetService("CoreGui")
 
 -- อัปเดต Token ข้ามทั้ง getgenv, _G และ shared เพื่อหยุดลูปเก่าที่อาจค้างอยู่
@@ -32,15 +33,18 @@ local homeCFrame = CFrame.new(
 	-0.790152073, 3.07335957e-09, -0.612910867
 )
 
-local ATTACK_DELAY = 0.22
-local TP_COOLDOWN = 0.35
+-- ตั้งค่า Tween และระยะโจมตี (ปรับความเร็วให้เหมาะกับ Anti-Cheat ของเกม)
+local TWEEN_SPEED = 75 -- ความเร็วในการเลื่อน (studs/วินาที)
+local ATTACK_DELAY = 0.24
+local MOVE_RECHECK_INTERVAL = 0.25
 local OFFSET_STUD = 4.5
 local DEFAULT_WALK_SPEED = 16
 
 local autoFarmEnabled = false
 local farmCategory = "Animals" -- "Animals" หรือ "GhostsNormal"
 local selectedAnimal = "All"
-local lastTpTime = 0
+local activeTween = nil
+local lastMoveGoalTime = 0
 
 local defaultAnimalList = {
 	"All", "Boar", "Deer", "Eagle", "Owl",
@@ -59,7 +63,18 @@ local function clearVelocity(rootPart)
 	end
 end
 
+local function stopActiveTween()
+	if activeTween then
+		pcall(function()
+			activeTween:Cancel()
+		end)
+		activeTween = nil
+	end
+end
+
 local function restoreMovement()
+	stopActiveTween()
+
 	local char = player.Character
 	if not char then return end
 
@@ -84,17 +99,46 @@ local function restoreMovement()
 	end
 end
 
-local function warpToCFrame(cf)
+-- เลื่อนตัวละครไปยัง CFrame เป้าหมายด้วย TweenService แทนการวาร์ปกระโดดข้ามระยะ
+local function tweenToCFrame(goalCFrame, waitUntilDone)
 	local rootPart = getRootPart()
-	if not rootPart or not cf then return end
+	if not rootPart or not goalCFrame then return end
+
+	stopActiveTween()
 	clearVelocity(rootPart)
-	rootPart.CFrame = cf
-	task.wait(0.05)
-	restoreMovement()
+
+	local distance = (rootPart.Position - goalCFrame.Position).Magnitude
+	if distance < 1.5 then
+		rootPart.CFrame = goalCFrame
+		return
+	end
+
+	local duration = math.clamp(distance / math.max(TWEEN_SPEED, 10), 0.08, 12)
+	local info = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+	local tween = TweenService:Create(rootPart, info, { CFrame = goalCFrame })
+	activeTween = tween
+
+	tween:Play()
+
+	if waitUntilDone then
+		local finished = false
+		tween.Completed:Connect(function()
+			finished = true
+		end)
+		while not finished and isCurrentRun() do
+			clearVelocity(rootPart)
+			task.wait(0.05)
+		end
+		activeTween = nil
+		clearVelocity(rootPart)
+		restoreMovement()
+	end
 end
 
 local function warpHome()
-	warpToCFrame(homeCFrame + Vector3.new(0, 2.5, 0))
+	task.spawn(function()
+		tweenToCFrame(homeCFrame + Vector3.new(0, 2.5, 0), true)
+	end)
 end
 
 local function getDigSiteCFrame(obj)
@@ -128,7 +172,9 @@ local function randomWarpDigSite()
 	end
 
 	local pick = sites[math.random(1, #sites)]
-	warpToCFrame(pick)
+	task.spawn(function()
+		tweenToCFrame(pick, true)
+	end)
 end
 
 local function findAnimalsFolder()
@@ -203,27 +249,54 @@ local function getNearestTarget()
 	return bestItem, bestPart
 end
 
-local function findRemote(name)
-	local r = ReplicatedStorage:FindFirstChild(name, true)
-	if r and r:IsA("RemoteEvent") then return r end
-	local char = player.Character
-	if char then
-		local cr = char:FindFirstChild(name, true)
-		if cr and cr:IsA("RemoteEvent") then return cr end
+local function findRemoteByExactOrKeyword(exactName, fallbackKeyword)
+	local searchRoots = { ReplicatedStorage, player.Character }
+	for _, root in ipairs(searchRoots) do
+		if root then
+			local exact = root:FindFirstChild(exactName, true)
+			if exact and exact:IsA("RemoteEvent") then
+				return exact
+			end
+		end
 	end
+
+	if fallbackKeyword then
+		local lowerKey = string.lower(fallbackKeyword)
+		for _, root in ipairs(searchRoots) do
+			if root then
+				for _, desc in ipairs(root:GetDescendants()) do
+					if desc:IsA("RemoteEvent") and string.find(string.lower(desc.Name), lowerKey, 1, true) then
+						return desc
+					end
+				end
+			end
+		end
+	end
+
 	return nil
 end
 
--- ยิง Remote ฟันอย่างเดียว ไม่แตะต้อง Tool หรือช่องอาวุธใดๆ
-local function attackOnly(targetModel, targetPart)
-	local swingRemote = findRemote("SwordSwing")
-	local hitRemote = findRemote("SwordHit")
+-- สั่งฟันตามอาวุธที่ถืออยู่โดยไม่เปลี่ยนของบนมือ
+local function triggerAttack(targetModel, targetPart)
+	local char = player.Character
+	local heldTool = char and char:FindFirstChildOfClass("Tool")
+	if heldTool then
+		pcall(function()
+			heldTool:Activate()
+		end)
+	end
+
+	local swingRemote = findRemoteByExactOrKeyword("SwordSwing", "swing")
+	local hitRemote = findRemoteByExactOrKeyword("SwordHit", "hit")
 
 	if swingRemote then
 		pcall(function() swingRemote:FireServer(1) end)
+		pcall(function() swingRemote:FireServer() end)
 	end
+
 	if hitRemote and targetModel then
 		pcall(function() hitRemote:FireServer(targetModel, targetPart) end)
+		pcall(function() hitRemote:FireServer(targetModel) end)
 	end
 end
 
@@ -236,6 +309,8 @@ local function nukeOldUIs()
 		"AutoFarmController_V5",
 		"AutoFarmController_V6",
 		"AutoFarmController_V7",
+		"AutoFarmController_V8",
+		"AutoFarmController_Tween",
 		"AnimalFarmHub"
 	}
 	for _, n in ipairs(names) do
@@ -270,7 +345,7 @@ local function createUI()
 	nukeOldUIs()
 
 	local screenGui = Instance.new("ScreenGui")
-	screenGui.Name = "AutoFarmController_V7"
+	screenGui.Name = "AutoFarmController_Tween"
 	screenGui.ResetOnSpawn = false
 	screenGui.Parent = playerGui
 
@@ -292,7 +367,7 @@ local function createUI()
 	title.Size = UDim2.new(1, -16, 0, 26)
 	title.Position = UDim2.new(0, 8, 0, 4)
 	title.BackgroundTransparency = 1
-	title.Text = "AUTO FARM & WARP"
+	title.Text = "AUTO FARM (TWEEN)"
 	title.TextColor3 = Color3.fromRGB(242, 244, 248)
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 14
@@ -302,15 +377,15 @@ local function createUI()
 	local toggleBtn = makeButton(frame, 34, 34, Color3.fromRGB(185, 55, 55), Color3.fromRGB(255, 255, 255), "Auto Attack: OFF", 12)
 	local modeBtn = makeButton(frame, 74, 32, Color3.fromRGB(45, 48, 58), Color3.fromRGB(130, 220, 255), "Mode: Animals", 12)
 	local targetBtn = makeButton(frame, 112, 32, Color3.fromRGB(38, 40, 48), Color3.fromRGB(255, 215, 105), "Animal Target: " .. selectedAnimal, 12)
-	local homeBtn = makeButton(frame, 150, 34, Color3.fromRGB(52, 120, 246), Color3.fromRGB(255, 255, 255), "Warp Home (Spawn Point)", 12)
-	local digBtn = makeButton(frame, 190, 30, Color3.fromRGB(145, 95, 45), Color3.fromRGB(255, 245, 220), "Random Warp: DigSite", 12)
+	local homeBtn = makeButton(frame, 150, 34, Color3.fromRGB(52, 120, 246), Color3.fromRGB(255, 255, 255), "Tween Home (Spawn Point)", 12)
+	local digBtn = makeButton(frame, 190, 30, Color3.fromRGB(145, 95, 45), Color3.fromRGB(255, 245, 220), "Random Tween: DigSite", 12)
 	local fixBtn = makeButton(frame, 226, 28, Color3.fromRGB(70, 76, 92), Color3.fromRGB(225, 245, 235), "Fix Walk (Unlock Move)", 11)
 
 	local footer = Instance.new("TextLabel")
 	footer.Size = UDim2.new(1, -16, 0, 18)
 	footer.Position = UDim2.new(0, 8, 0, 258)
 	footer.BackgroundTransparency = 1
-	footer.Text = "Remote Swing Only (Manual Weapon)"
+	footer.Text = "Tween Move + Manual Equip + Auto Swing"
 	footer.TextColor3 = Color3.fromRGB(155, 160, 172)
 	footer.Font = Enum.Font.Gotham
 	footer.TextSize = 10
@@ -367,17 +442,26 @@ task.spawn(function()
 			local myRoot = getRootPart()
 
 			if targetModel and targetPart and myRoot then
+				local behindPos = targetPart.Position - (targetPart.CFrame.LookVector * OFFSET_STUD) + Vector3.new(0, 1, 0)
+				local goalCFrame = CFrame.lookAt(behindPos, targetPart.Position)
+				local dist = (myRoot.Position - goalCFrame.Position).Magnitude
+
 				local now = os.clock()
-				local dist = (myRoot.Position - targetPart.Position).Magnitude
-				if (now - lastTpTime) >= TP_COOLDOWN or dist > (OFFSET_STUD + 4) then
-					lastTpTime = now
-					local behindPos = targetPart.Position - (targetPart.CFrame.LookVector * OFFSET_STUD) + Vector3.new(0, 1, 0)
-					clearVelocity(myRoot)
-					myRoot.CFrame = CFrame.lookAt(behindPos, targetPart.Position)
+				if dist > (OFFSET_STUD + 2.5) and (now - lastMoveGoalTime) >= MOVE_RECHECK_INTERVAL then
+					lastMoveGoalTime = now
+					tweenToCFrame(goalCFrame, false)
 				end
 
-				attackOnly(targetModel, targetPart)
+				-- ยิงโจมตีเมื่อเข้าใกล้ระยะฟัน หรือระหว่างเข้าหาเป้า
+				if dist <= (OFFSET_STUD + 8) then
+					clearVelocity(myRoot)
+					triggerAttack(targetModel, targetPart)
+				end
+			else
+				stopActiveTween()
 			end
+		else
+			stopActiveTween()
 		end
 		task.wait(ATTACK_DELAY)
 	end
