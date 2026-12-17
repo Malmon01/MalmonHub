@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -14,13 +15,20 @@ local homeCFrame = CFrame.new(
 	-0.790152073, 3.07335957e-09, -0.612910867
 )
 
+-- ตั้งค่าอาวุธช่องที่ 1 (ใส่ชื่อดาบ/อาวุธช่อง 1 ตรงๆ ได้เลย หรือปล่อยว่าง "" เพื่อให้เลือกอัตโนมัติ)
+local SLOT_ONE_TOOL_NAME = ""
+local SLOT_TWO_BLOCK_NAMES = {
+	"Gun", "Pistol", "Rifle", "Shotgun", "Musket", "Revolver", "Ammo"
+}
+
 -- ตั้งค่าช่วงเวลากลางคืนและการฟาร์ม
 local NIGHT_START = 18
 local NIGHT_END = 6
 local CHECK_NIGHT_INTERVAL = 1
 local ATTACK_DELAY = 0.22
-local TP_COOLDOWN = 0.35 -- เว้นจังหวะวาร์ปเล็กน้อยให้จอนิ่งขึ้น ไม่กระชากถี่เกินไป
+local TP_COOLDOWN = 0.35
 local OFFSET_STUD = 4.5
+local DEFAULT_WALK_SPEED = 16
 
 local autoFarmEnabled = false
 local farmCategory = "Animals" -- "Animals" หรือ "GhostsNormal"
@@ -28,7 +36,7 @@ local selectedAnimal = "All"
 local autoWarpNight = false
 local wasNight = false
 local lastTpTime = 0
-local slotOneTool = nil
+local lockedSlotOneTool = nil
 
 local defaultAnimalList = {
 	"All",
@@ -61,11 +69,38 @@ local function clearVelocity(rootPart)
 	end
 end
 
+local function restoreMovement()
+	local character = player.Character
+	if not character then return end
+
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local rootPart = getRootPart(character)
+
+	if rootPart and rootPart.Anchored then
+		rootPart.Anchored = false
+	end
+
+	if humanoid then
+		humanoid.PlatformStand = false
+		humanoid.Sit = false
+		if humanoid.WalkSpeed <= 1 then
+			humanoid.WalkSpeed = DEFAULT_WALK_SPEED
+		end
+		pcall(function()
+			humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+			task.wait(0.05)
+			humanoid:ChangeState(Enum.HumanoidStateType.Running)
+		end)
+	end
+end
+
 local function warpHome()
 	local rootPart = getRootPart(player.Character)
 	if rootPart then
 		clearVelocity(rootPart)
-		rootPart.CFrame = homeCFrame + Vector3.new(0, 2, 0)
+		rootPart.CFrame = homeCFrame + Vector3.new(0, 2.5, 0)
+		task.wait(0.05)
+		restoreMovement()
 	end
 end
 
@@ -158,35 +193,72 @@ local function getNearestTarget()
 	return nearestItem, nearestPart
 end
 
--- ค้นหาและบังคับถือเฉพาะอาวุธช่องที่ 1 (เก็บ Tool ช่องอื่นกลับ Backpack)
-local function resolveSlotOneTool(character, backpack)
-	if slotOneTool and slotOneTool.Parent and (slotOneTool.Parent == character or slotOneTool.Parent == backpack) then
-		return slotOneTool
+local function isBlockedSlotTwoTool(tool)
+	local lowerName = string.lower(tool.Name)
+	for _, blocked in ipairs(SLOT_TWO_BLOCK_NAMES) do
+		if string.find(lowerName, string.lower(blocked), 1, true) then
+			return true
+		end
 	end
-
-	local firstTool = nil
-	if backpack then
-		firstTool = backpack:FindFirstChildOfClass("Tool")
-	end
-	if not firstTool and character then
-		firstTool = character:FindFirstChildOfClass("Tool")
-	end
-
-	if firstTool then
-		slotOneTool = firstTool
-	end
-	return slotOneTool
+	return false
 end
 
-local function equipOnlySlotOne()
+local function findSlotOneTool(character, backpack)
+	if SLOT_ONE_TOOL_NAME ~= "" then
+		if backpack then
+			local exactPack = backpack:FindFirstChild(SLOT_ONE_TOOL_NAME)
+			if exactPack and exactPack:IsA("Tool") then
+				return exactPack
+			end
+		end
+		if character then
+			local exactChar = character:FindFirstChild(SLOT_ONE_TOOL_NAME)
+			if exactChar and exactChar:IsA("Tool") then
+				return exactChar
+			end
+		end
+	end
+
+	if lockedSlotOneTool and lockedSlotOneTool.Parent and (lockedSlotOneTool.Parent == character or lockedSlotOneTool.Parent == backpack) then
+		return lockedSlotOneTool
+	end
+
+	local fallbackTool = nil
+	if backpack then
+		for _, item in ipairs(backpack:GetChildren()) do
+			if item:IsA("Tool") and not isBlockedSlotTwoTool(item) then
+				lockedSlotOneTool = item
+				return item
+			elseif item:IsA("Tool") and not fallbackTool then
+				fallbackTool = item
+			end
+		end
+	end
+
+	if character then
+		for _, item in ipairs(character:GetChildren()) do
+			if item:IsA("Tool") and not isBlockedSlotTwoTool(item) then
+				lockedSlotOneTool = item
+				return item
+			elseif item:IsA("Tool") and not fallbackTool then
+				fallbackTool = item
+			end
+		end
+	end
+
+	return fallbackTool
+end
+
+-- บังคับใช้อาวุธช่องที่ 1 เหมือนตอนล่าสัตว์ ทั้งโหมด Animals และ Ghosts
+local function forceEquipSlotOne()
 	local character = player.Character
 	local backpack = player:FindFirstChild("Backpack")
 	if not character then return nil end
 
-	local targetTool = resolveSlotOneTool(character, backpack)
-	if not targetTool then return nil end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local targetTool = findSlotOneTool(character, backpack)
 
-	-- เก็บอาวุธชิ้นอื่นที่ไม่ใช่อาวุธช่อง 1 กลับเข้า Backpack (กันเผลอถือปืนช่อง 2)
+	-- ถอดอาวุธชิ้นอื่นที่ไม่ใช่อาวุธช่อง 1 ออกจากมือทันที
 	if backpack then
 		for _, item in ipairs(character:GetChildren()) do
 			if item:IsA("Tool") and item ~= targetTool then
@@ -195,11 +267,25 @@ local function equipOnlySlotOne()
 		end
 	end
 
-	if targetTool.Parent ~= character then
-		targetTool.Parent = character
+	if targetTool and targetTool.Parent ~= character then
+		if humanoid then
+			pcall(function()
+				humanoid:EquipTool(targetTool)
+			end)
+		end
+		if targetTool.Parent ~= character then
+			targetTool.Parent = character
+		end
 	end
 
-	return targetTool
+	-- กดคีย์ 1 ช่วยซิงก์ Hotbar ช่องที่ 1 ให้ตรงกับตอนล่าสัตว์
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.One, false, game)
+		task.wait(0.02)
+		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.One, false, game)
+	end)
+
+	return character:FindFirstChildOfClass("Tool") or targetTool
 end
 
 local function findRemoteByName(remoteName)
@@ -220,7 +306,7 @@ local function findRemoteByName(remoteName)
 end
 
 local function swingWithSlotOne(tool, targetModel, targetPart)
-	if not tool or tool.Parent ~= player.Character then
+	if not tool or tool.Parent ~= player.Character or isBlockedSlotTwoTool(tool) then
 		return
 	end
 
@@ -257,7 +343,7 @@ local function createUI()
 
 	local mainFrame = Instance.new("Frame")
 	mainFrame.Name = "MainFrame"
-	mainFrame.Size = UDim2.new(0, 260, 0, 248)
+	mainFrame.Size = UDim2.new(0, 260, 0, 284)
 	mainFrame.Position = UDim2.new(0.03, 0, 0.25, 0)
 	mainFrame.BackgroundColor3 = Color3.fromRGB(22, 23, 28)
 	mainFrame.BorderSizePixel = 0
@@ -350,11 +436,25 @@ local function createUI()
 	nightCorner.CornerRadius = UDim.new(0, 6)
 	nightCorner.Parent = nightBtn
 
+	local fixWalkBtn = Instance.new("TextButton")
+	fixWalkBtn.Size = UDim2.new(1, -16, 0, 28)
+	fixWalkBtn.Position = UDim2.new(0, 8, 0, 224)
+	fixWalkBtn.BackgroundColor3 = Color3.fromRGB(70, 76, 92)
+	fixWalkBtn.Text = "Fix Walk (Unlock Move)"
+	fixWalkBtn.TextColor3 = Color3.fromRGB(225, 245, 235)
+	fixWalkBtn.Font = Enum.Font.GothamSemibold
+	fixWalkBtn.TextSize = 11
+	fixWalkBtn.Parent = mainFrame
+
+	local fixCorner = Instance.new("UICorner")
+	fixCorner.CornerRadius = UDim.new(0, 6)
+	fixCorner.Parent = fixWalkBtn
+
 	local statusLabel = Instance.new("TextLabel")
 	statusLabel.Size = UDim2.new(1, -16, 0, 18)
-	statusLabel.Position = UDim2.new(0, 8, 0, 224)
+	statusLabel.Position = UDim2.new(0, 8, 0, 258)
 	statusLabel.BackgroundTransparency = 1
-	statusLabel.Text = "Slot 1 Only + Smooth TP (No Mouse)"
+	statusLabel.Text = "Slot 1 Forced (Animals & Ghosts)"
 	statusLabel.TextColor3 = Color3.fromRGB(155, 160, 172)
 	statusLabel.Font = Enum.Font.Gotham
 	statusLabel.TextSize = 10
@@ -364,12 +464,13 @@ local function createUI()
 	toggleBtn.MouseButton1Click:Connect(function()
 		autoFarmEnabled = not autoFarmEnabled
 		if autoFarmEnabled then
-			slotOneTool = nil -- รีเฟรชอาวุธช่อง 1 ใหม่ตอนเริ่มเปิดฟาร์ม
+			lockedSlotOneTool = nil
 			toggleBtn.Text = "Auto Attack: ON"
 			toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 160, 85)
 		else
 			toggleBtn.Text = "Auto Attack: OFF"
 			toggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 55)
+			restoreMovement()
 		end
 	end)
 
@@ -385,6 +486,8 @@ local function createUI()
 			categoryBtn.TextColor3 = Color3.fromRGB(130, 220, 255)
 			animalSelectBtn.Text = "Animal Target: " .. selectedAnimal
 		end
+		-- บังคับถือช่อง 1 ทันทีที่สลับโหมดระหว่าง Animals กับ Ghosts
+		task.spawn(forceEquipSlotOne)
 	end)
 
 	local animalChoices = getAvailableAnimalTypes()
@@ -410,7 +513,12 @@ local function createUI()
 		else
 			nightBtn.Text = "Auto Warp Night: OFF"
 			nightBtn.BackgroundColor3 = Color3.fromRGB(58, 60, 70)
+			restoreMovement()
 		end
+	end)
+
+	fixWalkBtn.MouseButton1Click:Connect(function()
+		restoreMovement()
 	end)
 end
 
@@ -430,7 +538,7 @@ task.spawn(function()
 	end
 end)
 
--- ลูป Auto ตีต่อเนื่องแบบบังคับช่อง 1 และลดจอกระตุก
+-- ลูป Auto ตีต่อเนื่องแบบบังคับใช้อาวุธช่อง 1 เหมือนตอนล่าสัตว์
 task.spawn(function()
 	while true do
 		if autoFarmEnabled then
@@ -438,7 +546,7 @@ task.spawn(function()
 			local myRoot = getRootPart(player.Character)
 
 			if targetModel and targetPart and myRoot then
-				local tool = equipOnlySlotOne()
+				local tool = forceEquipSlotOne()
 
 				local now = os.clock()
 				local distFromTarget = (myRoot.Position - targetPart.Position).Magnitude
