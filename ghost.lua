@@ -15,14 +15,15 @@ local homeCFrame = CFrame.new(
 	-0.790152073, 3.07335957e-09, -0.612910867
 )
 
--- ตั้งค่าอาวุธช่อง 1 (ระบุชื่ออาวุธหลักได้ หรือปล่อยว่าง "" เพื่อให้จำอาวุธชิ้นแรก)
-local PREFERRED_SLOT_ONE_NAME = ""
+-- ชื่ออาวุธช่อง 1 (ถ้าไม่รู้ชื่อ กดปุ่ม "Lock Held Tool" บน UI ได้เลย)
+local LOCKED_TOOL_NAME = ""
 
--- กันหยิบของดรอป/ของกิน/ปืน มาถือแทนอาวุธช่อง 1
+-- คำต้องห้ามกันเผลอหยิบของกิน/ของดรอป/ปืน
 local IGNORED_TOOL_KEYWORDS = {
 	"meat", "raw", "roast", "cooked", "food", "berry", "apple",
 	"wood", "log", "stone", "rock", "ore", "coin", "key",
-	"gun", "pistol", "rifle", "shotgun", "ammo", "bullet"
+	"gun", "pistol", "rifle", "shotgun", "ammo", "bullet",
+	"flintlock", "blunderbuss", "musket", "revolver"
 }
 
 local ATTACK_DELAY = 0.22
@@ -34,7 +35,6 @@ local autoFarmEnabled = false
 local farmCategory = "Animals" -- "Animals" หรือ "GhostsNormal"
 local selectedAnimal = "All"
 local lastTpTime = 0
-local lastKeyPressTime = 0
 local savedSlotOneTool = nil
 
 local defaultAnimalList = {
@@ -96,8 +96,7 @@ local function getDigSiteCFrame(obj)
 	if obj:IsA("BasePart") then
 		return obj.CFrame + Vector3.new(0, 3, 0)
 	elseif obj:IsA("Model") then
-		local pivot = obj:GetPivot()
-		return pivot + Vector3.new(0, 3, 0)
+		return obj:GetPivot() + Vector3.new(0, 3, 0)
 	elseif obj:IsA("Folder") then
 		local part = obj:FindFirstChildWhichIsA("BasePart", true)
 		if part then
@@ -123,8 +122,7 @@ local function randomWarpDigSite()
 		return
 	end
 
-	local pick = sites[math.random(1, #sites)]
-	warpToCFrame(pick)
+	warpToCFrame(sites[math.random(1, #sites)])
 end
 
 local function findAnimalsFolder()
@@ -200,6 +198,9 @@ local function getNearestTarget()
 end
 
 local function isIgnoredItem(tool)
+	if LOCKED_TOOL_NAME ~= "" and tool.Name == LOCKED_TOOL_NAME then
+		return false
+	end
 	local lower = string.lower(tool.Name)
 	for _, kw in ipairs(IGNORED_TOOL_KEYWORDS) do
 		if string.find(lower, kw, 1, true) then
@@ -210,21 +211,26 @@ local function isIgnoredItem(tool)
 end
 
 local function getSlotOneTool(char, backpack)
-	if PREFERRED_SLOT_ONE_NAME ~= "" then
-		if backpack then
-			local t = backpack:FindFirstChild(PREFERRED_SLOT_ONE_NAME)
-			if t and t:IsA("Tool") then return t end
-		end
+	-- 1. เช็กจากชื่อที่ล็อกไว้ก่อนเสมอ (แม่นยำ 100%)
+	if LOCKED_TOOL_NAME ~= "" then
 		if char then
-			local t = char:FindFirstChild(PREFERRED_SLOT_ONE_NAME)
+			local t = char:FindFirstChild(LOCKED_TOOL_NAME)
+			if t and t:IsA("Tool") then return t end
+		end
+		if backpack then
+			local t = backpack:FindFirstChild(LOCKED_TOOL_NAME)
 			if t and t:IsA("Tool") then return t end
 		end
 	end
 
+	-- 2. เช็กจาก Tool ที่จำไว้
 	if savedSlotOneTool and savedSlotOneTool.Parent and (savedSlotOneTool.Parent == char or savedSlotOneTool.Parent == backpack) then
-		return savedSlotOneTool
+		if not isIgnoredItem(savedSlotOneTool) then
+			return savedSlotOneTool
+		end
 	end
 
+	-- 3. หาอาวุธชิ้นแรกที่ไม่ติดคำต้องห้าม (ไม่เอาปืน/เนื้อ/ของดรอป)
 	if char then
 		for _, item in ipairs(char:GetChildren()) do
 			if item:IsA("Tool") and not isIgnoredItem(item) then
@@ -254,11 +260,13 @@ local function ensureSlotOneEquipped()
 	local targetTool = getSlotOneTool(char, backpack)
 	local currentTool = char:FindFirstChildOfClass("Tool")
 
+	-- ถ้าถือของอื่นที่ไม่ใช่ Tool ที่ล็อกไว้ ให้เก็บกลับกระเป๋า
 	if currentTool and targetTool and currentTool ~= targetTool and backpack then
 		currentTool.Parent = backpack
 		currentTool = nil
 	end
 
+	-- ถ้าเจอเป้าหมายและยังไม่ได้ถือ ให้หยิบมาถือ
 	if targetTool and targetTool.Parent ~= char then
 		local hum = char:FindFirstChildOfClass("Humanoid")
 		if hum then
@@ -268,20 +276,6 @@ local function ensureSlotOneEquipped()
 			targetTool.Parent = char
 		end
 		currentTool = targetTool
-	elseif not targetTool and not currentTool then
-		local now = os.clock()
-		if (now - lastKeyPressTime) >= 0.5 then
-			lastKeyPressTime = now
-			pcall(function()
-				VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.One, false, game)
-				task.wait(0.02)
-				VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.One, false, game)
-			end)
-		end
-		currentTool = char:FindFirstChildOfClass("Tool")
-		if currentTool and not isIgnoredItem(currentTool) then
-			savedSlotOneTool = currentTool
-		end
 	end
 
 	return currentTool
@@ -320,6 +314,7 @@ local function nukeOldUIs()
 		"AutoFarmController",
 		"AutoFarmController_V2",
 		"AutoFarmController_V3",
+		"AutoFarmController_V4",
 		"AnimalFarmHub"
 	}
 	for _, n in ipairs(names) do
@@ -354,13 +349,13 @@ local function createUI()
 	nukeOldUIs()
 
 	local screenGui = Instance.new("ScreenGui")
-	screenGui.Name = "AutoFarmController_V3"
+	screenGui.Name = "AutoFarmController_V4"
 	screenGui.ResetOnSpawn = false
 	screenGui.Parent = playerGui
 
 	local frame = Instance.new("Frame")
 	frame.Name = "MainFrame"
-	frame.Size = UDim2.new(0, 260, 0, 282)
+	frame.Size = UDim2.new(0, 260, 0, 320)
 	frame.Position = UDim2.new(0.03, 0, 0.25, 0)
 	frame.BackgroundColor3 = Color3.fromRGB(22, 23, 28)
 	frame.BorderSizePixel = 0
@@ -386,15 +381,16 @@ local function createUI()
 	local toggleBtn = makeButton(frame, 34, 34, Color3.fromRGB(185, 55, 55), Color3.fromRGB(255, 255, 255), "Auto Attack: OFF", 12)
 	local modeBtn = makeButton(frame, 74, 32, Color3.fromRGB(45, 48, 58), Color3.fromRGB(130, 220, 255), "Mode: Animals", 12)
 	local targetBtn = makeButton(frame, 112, 32, Color3.fromRGB(38, 40, 48), Color3.fromRGB(255, 215, 105), "Animal Target: " .. selectedAnimal, 12)
-	local homeBtn = makeButton(frame, 150, 34, Color3.fromRGB(52, 120, 246), Color3.fromRGB(255, 255, 255), "Warp Home (Spawn Point)", 12)
-	local digBtn = makeButton(frame, 190, 30, Color3.fromRGB(145, 95, 45), Color3.fromRGB(255, 245, 220), "Random Warp: DigSite", 12)
-	local fixBtn = makeButton(frame, 226, 28, Color3.fromRGB(70, 76, 92), Color3.fromRGB(225, 245, 235), "Fix Walk (Unlock Move)", 11)
+	local lockToolBtn = makeButton(frame, 150, 30, Color3.fromRGB(120, 75, 165), Color3.fromRGB(255, 255, 255), "Lock Held Tool (Set Slot 1)", 11)
+	local homeBtn = makeButton(frame, 186, 34, Color3.fromRGB(52, 120, 246), Color3.fromRGB(255, 255, 255), "Warp Home (Spawn Point)", 12)
+	local digBtn = makeButton(frame, 226, 30, Color3.fromRGB(145, 95, 45), Color3.fromRGB(255, 245, 220), "Random Warp: DigSite", 12)
+	local fixBtn = makeButton(frame, 262, 28, Color3.fromRGB(70, 76, 92), Color3.fromRGB(225, 245, 235), "Fix Walk (Unlock Move)", 11)
 
 	local footer = Instance.new("TextLabel")
 	footer.Size = UDim2.new(1, -16, 0, 18)
-	footer.Position = UDim2.new(0, 8, 0, 258)
+	footer.Position = UDim2.new(0, 8, 0, 294)
 	footer.BackgroundTransparency = 1
-	footer.Text = "DigSite Random TP + Slot 1 Attack"
+	footer.Text = "Weapon: Auto Detect (Not Gun)"
 	footer.TextColor3 = Color3.fromRGB(155, 160, 172)
 	footer.Font = Enum.Font.Gotham
 	footer.TextSize = 10
@@ -435,6 +431,20 @@ local function createUI()
 		idx = (idx % #choices) + 1
 		selectedAnimal = choices[idx]
 		targetBtn.Text = "Animal Target: " .. selectedAnimal
+	end)
+
+	lockToolBtn.MouseButton1Click:Connect(function()
+		local char = player.Character
+		local held = char and char:FindFirstChildOfClass("Tool")
+		if held then
+			LOCKED_TOOL_NAME = held.Name
+			savedSlotOneTool = held
+			footer.Text = "Locked Weapon: " .. held.Name
+			lockToolBtn.Text = "Locked: " .. held.Name
+			lockToolBtn.BackgroundColor3 = Color3.fromRGB(46, 160, 85)
+		else
+			footer.Text = "Please hold your Slot 1 weapon first!"
+		end
 	end)
 
 	homeBtn.MouseButton1Click:Connect(warpHome)
